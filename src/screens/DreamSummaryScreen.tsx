@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -27,19 +27,20 @@ import {
 } from "../services/playgroundStorage";
 import type { InterpretMethodKey } from "../services/appPreferences";
 import { canRunAiInterpretation, consumeGateUse } from "../services/paywallGate";
+import { getIsPremiumForCurrentUser } from "../services/revenuecat";
 import { MoodIcon } from "../components/MoodIcon";
 import { getMoodOptionById, getMoodOptionByTitle } from "../constants/moods";
 import {
   normalizeTrackingErrorCode,
-  trackRewardedAutoResumeFailed,
-  trackRewardedAutoResumeSucceeded,
+  trackPaywallAutoResumeFailed,
+  trackPaywallAutoResumeSucceeded,
   trackInterpretationFailed,
   trackInterpretationStarted,
   trackInterpretationSucceeded,
 } from "../services/tracking";
 import { maybePromptReviewAfterInterpretation } from "../services/reviewPrompt";
 import {
-  consumePaywallContinuationRewarded,
+  consumePaywallContinuationUnlocked,
   createPaywallContinuationToken,
 } from "../services/paywallContinuation";
 
@@ -52,6 +53,9 @@ const METHOD_LABELS: Record<InterpretMethodKey, string> = {
   islamic: "Islam",
   scientific: "Scientific",
 };
+
+// Lets the user read the quick meaning before the paywall opens after their first reading.
+const FIRST_READING_PAYWALL_DELAY_MS = 1800;
 
 const ALL_METHODS: InterpretMethodKey[] = [
   "hindu",
@@ -162,6 +166,36 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
   const [pendingContinuationToken, setPendingContinuationToken] = useState<string | null>(null);
   const [pendingContinuationMethod, setPendingContinuationMethod] =
     useState<InterpretMethodKey | null>(null);
+  // null while loading; the full reflection is locked only once we know the user is not premium.
+  const [isPremium, setIsPremium] = useState<boolean | null>(null);
+  const isReflectionLocked = isPremium === false;
+  const firstReadingPaywallPendingRef = useRef(
+    route.params.showPaywallAfterFirstReading === true
+  );
+  const firstReadingPaywallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearFirstReadingPaywallTimer = useCallback(() => {
+    if (firstReadingPaywallTimerRef.current) {
+      clearTimeout(firstReadingPaywallTimerRef.current);
+      firstReadingPaywallTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFirstReadingPaywall = useCallback(() => {
+    clearFirstReadingPaywallTimer();
+    firstReadingPaywallPendingRef.current = true;
+    firstReadingPaywallTimerRef.current = setTimeout(() => {
+      firstReadingPaywallTimerRef.current = null;
+      firstReadingPaywallPendingRef.current = false;
+      navigation.navigate("Paywall", { source: "first_reading" });
+    }, FIRST_READING_PAYWALL_DELAY_MS);
+  }, [clearFirstReadingPaywallTimer, navigation]);
+
+  const onUnlockFullReflection = () => {
+    clearFirstReadingPaywallTimer();
+    firstReadingPaywallPendingRef.current = false;
+    navigation.navigate("Paywall", { source: "locked_reflection" });
+  };
   const confirmUseWeeklyFreeInterpretation = () =>
     new Promise<boolean>((resolve) => {
       Alert.alert(t.paywall.weeklyFreeConfirmTitle, t.paywall.weeklyFreeConfirmMessage, [
@@ -312,7 +346,7 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
         setPendingContinuationToken(continuationToken);
         setPendingContinuationMethod(method);
         navigation.navigate("Paywall", {
-          entry: "gate",
+          source: "gate",
           continuationToken,
         });
         return;
@@ -372,7 +406,7 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
         method,
         source_screen: "dream_summary",
       });
-      await consumeGateUse(gate);
+      const consumption = await consumeGateUse(gate);
       setDream(updatedDream);
       setCurrentMethod(method);
       setExpandedInterpretation(false);
@@ -383,7 +417,11 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
           return next;
         });
       }
-      await maybePromptReviewAfterInterpretation();
+      if (consumption.kind === "onboarding_free") {
+        scheduleFirstReadingPaywall();
+      } else {
+        await maybePromptReviewAfterInterpretation();
+      }
     } catch (error: unknown) {
       if (didStartInterpretation) {
         await trackInterpretationFailed({
@@ -410,11 +448,41 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
 
   useFocusEffect(
     useCallback(() => {
+      let cancelled = false;
+      // Re-check on every focus so returning from a purchase unlocks the reflection.
+      getIsPremiumForCurrentUser()
+        .then((premium) => {
+          if (!cancelled) setIsPremium(premium);
+        })
+        .catch(() => {
+          if (!cancelled) setIsPremium(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (firstReadingPaywallPendingRef.current) {
+        scheduleFirstReadingPaywall();
+      }
+      return clearFirstReadingPaywallTimer;
+    }, [clearFirstReadingPaywallTimer, scheduleFirstReadingPaywall])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
       if (!route.params.promptReviewAfterSuccess) {
         return;
       }
 
       navigation.setParams({ promptReviewAfterSuccess: false });
+      // Never stack the review prompt on top of the first-reading paywall.
+      if (firstReadingPaywallPendingRef.current) {
+        return;
+      }
       maybePromptReviewAfterInterpretation().catch(() => {
         // Keep interpretation flow resilient if review prompt cannot be shown.
       });
@@ -432,7 +500,7 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
       }
 
       (async () => {
-        const shouldAutoResume = await consumePaywallContinuationRewarded(
+        const shouldAutoResume = await consumePaywallContinuationUnlocked(
           pendingContinuationToken
         );
         const methodToResume = pendingContinuationMethod;
@@ -445,11 +513,11 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
 
         try {
           await onInterpretWithMethod(methodToResume, { throwOnError: true });
-          await trackRewardedAutoResumeSucceeded({
+          await trackPaywallAutoResumeSucceeded({
             source_screen: "dream_summary",
           });
         } catch (error) {
-          await trackRewardedAutoResumeFailed({
+          await trackPaywallAutoResumeFailed({
             source_screen: "dream_summary",
             error_code: normalizeTrackingErrorCode(error),
           });
@@ -746,70 +814,112 @@ export function DreamSummaryScreen({ route, navigation }: Props) {
                 </Text>
               </View>
 
-              <View className="mt-3 rounded-2xl border border-border-subtle bg-bg-elevated px-4 py-3">
-                <View className="flex-row items-center justify-between">
-                  <Text className="text-text-primary text-[11px] font-semibold uppercase tracking-[0.8px]">
-                    {t.dreamSummary.detailsTitle}
-                  </Text>
+              {isReflectionLocked ? (
+                <View className="mt-3 rounded-2xl border border-brand-primary/40 bg-bg-elevated px-4 py-4">
+                  <View className="flex-row items-center justify-between">
+                    <Text className="text-text-primary text-[11px] font-semibold uppercase tracking-[0.8px]">
+                      {t.dreamSummary.detailsTitle}
+                    </Text>
+                    <Text className="text-text-secondary text-xs">🔒</Text>
+                  </View>
+
                   {hasDetailsText ? (
-                    <Pressable
-                      onPress={() => copyText(normalizedInterpretationText)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Copy full reflection"
-                      className="flex-row items-center rounded-full border border-border-subtle bg-bg-surface px-2.5 py-1 active:opacity-90"
+                    <Text
+                      numberOfLines={2}
+                      className="mt-2 text-text-secondary text-[15px] leading-6"
+                      style={{ opacity: 0.35 }}
                     >
-                      <Text className="text-text-secondary mr-1 text-xs">{t.dreamSummary.copyCta}</Text>
-                      <Text className="text-text-secondary text-xs">⧉</Text>
-                    </Pressable>
+                      {interpretationPreview}
+                    </Text>
                   ) : null}
-                </View>
 
-                <View className="mt-2">
-                  {expandedInterpretation
-                    ? interpretationParagraphs.map((paragraph, index) => (
-                        <Text
-                          key={`${index}-${paragraph.slice(0, 18)}`}
-                          className={[
-                            "text-text-secondary text-[15px] leading-6",
-                            index === 0 ? "" : "mt-2",
-                          ].join(" ")}
-                        >
-                          {paragraph}
+                  <Text className="mt-3 text-text-primary text-[15px] font-semibold leading-6">
+                    {t.dreamSummary.lockedTitle}
+                  </Text>
+                  <Text className="mt-1 text-text-secondary text-sm leading-5">
+                    {t.dreamSummary.lockedSubtitle}
+                  </Text>
+
+                  <Pressable
+                    onPress={onUnlockFullReflection}
+                    accessibilityRole="button"
+                    className="mt-4 items-center rounded-full bg-brand-primary px-5 py-3 active:opacity-90"
+                  >
+                    <Text className="text-text-inverse text-base font-semibold">
+                      {t.dreamSummary.unlockCta}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : isPremium === null ? (
+                <View className="mt-3 items-center rounded-2xl border border-border-subtle bg-bg-elevated px-4 py-6">
+                  <ActivityIndicator />
+                </View>
+              ) : (
+                <View className="mt-3 rounded-2xl border border-border-subtle bg-bg-elevated px-4 py-3">
+                  <View className="flex-row items-center justify-between">
+                    <Text className="text-text-primary text-[11px] font-semibold uppercase tracking-[0.8px]">
+                      {t.dreamSummary.detailsTitle}
+                    </Text>
+                    {hasDetailsText ? (
+                      <Pressable
+                        onPress={() => copyText(normalizedInterpretationText)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy full reflection"
+                        className="flex-row items-center rounded-full border border-border-subtle bg-bg-surface px-2.5 py-1 active:opacity-90"
+                      >
+                        <Text className="text-text-secondary mr-1 text-xs">{t.dreamSummary.copyCta}</Text>
+                        <Text className="text-text-secondary text-xs">⧉</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  <View className="mt-2">
+                    {expandedInterpretation
+                      ? interpretationParagraphs.map((paragraph, index) => (
+                          <Text
+                            key={`${index}-${paragraph.slice(0, 18)}`}
+                            className={[
+                              "text-text-secondary text-[15px] leading-6",
+                              index === 0 ? "" : "mt-2",
+                            ].join(" ")}
+                          >
+                            {paragraph}
+                          </Text>
+                        ))
+                      : (
+                          <Text className="text-text-secondary text-[15px] leading-6">
+                            {interpretationPreview}
+                          </Text>
+                        )}
+                  </View>
+
+                  <View className="mt-3 flex-row items-center">
+                    {normalizedInterpretationText.length > 220 ? (
+                      <Pressable onPress={() => setExpandedInterpretation((prev) => !prev)}>
+                        <Text className="text-brand-copper text-sm font-semibold">
+                          {expandedInterpretation
+                            ? t.dreamSummary.readLessCta
+                            : t.dreamSummary.readMoreCta}
                         </Text>
-                      ))
-                    : (
-                        <Text className="text-text-secondary text-[15px] leading-6">
-                          {interpretationPreview}
+                      </Pressable>
+                    ) : null}
+
+                    {effectiveMethod && !regeneratedMethods.has(effectiveMethod) ? (
+                      <Pressable
+                        onPress={() =>
+                          onInterpretWithMethod(effectiveMethod, { markRegenerated: true })
+                        }
+                        disabled={Boolean(isInterpretingMethod)}
+                        className="ml-auto"
+                      >
+                        <Text className="text-brand-copper text-sm font-semibold">
+                          {isInterpretingMethod === effectiveMethod ? "Regenerating..." : "Regenerate"}
                         </Text>
-                      )}
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </View>
-
-                <View className="mt-3 flex-row items-center">
-                  {normalizedInterpretationText.length > 220 ? (
-                    <Pressable onPress={() => setExpandedInterpretation((prev) => !prev)}>
-                      <Text className="text-brand-copper text-sm font-semibold">
-                        {expandedInterpretation
-                          ? t.dreamSummary.readLessCta
-                          : t.dreamSummary.readMoreCta}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {effectiveMethod && !regeneratedMethods.has(effectiveMethod) ? (
-                    <Pressable
-                      onPress={() =>
-                        onInterpretWithMethod(effectiveMethod, { markRegenerated: true })
-                      }
-                      disabled={Boolean(isInterpretingMethod)}
-                      className="ml-auto"
-                    >
-                      <Text className="text-brand-copper text-sm font-semibold">
-                        {isInterpretingMethod === effectiveMethod ? "Regenerating..." : "Regenerate"}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
+              )}
             </>
           ) : (
             <View className="mt-3 rounded-2xl border border-border-subtle bg-bg-elevated px-4 py-3">

@@ -7,13 +7,10 @@ type FreeAccessType = "onboarding" | "weekly";
 
 const WEEKLY_FREE_LIMIT = 1;
 const WEEKLY_FREE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const REWARDED_DAILY_LIMIT = 3;
-const REWARDED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type GateCheckResult =
   | { allowed: true; reason: "premium"; uid: string }
   | { allowed: true; reason: "free"; freeAccessType: FreeAccessType; uid: string }
-  | { allowed: true; reason: "rewarded"; uid: string }
   | { allowed: false; reason: GateBlockedReason; uid: string };
 
 export type GateAllowedResult = Extract<GateCheckResult, { allowed: true }>;
@@ -22,23 +19,13 @@ export type GateUseConsumptionResult =
   | { kind: "premium" }
   | { kind: "onboarding_free" }
   | { kind: "weekly_free" }
-  | { kind: "rewarded_credit" }
   | { kind: "none" };
-
-export type RewardedAvailabilityResult =
-  | { canWatchAd: true; remainingDaily: number; resetsAt: number }
-  | { canWatchAd: false; remainingDaily: 0; resetsAt: number };
-
-export type GrantRewardedCreditResult =
-  | { granted: true; rewardedCredits: number; remainingDaily: number }
-  | { granted: false; reason: "daily_cap_reached"; remainingDaily: number; resetsAt: number }
-  | { granted: false; reason: "premium" };
 
 export type FreeCreditStatus = {
   isPremium: boolean;
   totalFreeCreditsAvailable: number;
-  remainingDailyRewarded: number;
-  rewardedResetsAt: number;
+  /** When the next weekly free interpretation becomes available (unix ms). */
+  weeklyFreeResetsAt: number;
 };
 
 async function isPremiumForUid(uid: string): Promise<boolean> {
@@ -50,9 +37,6 @@ type EffectiveGateState = {
   onboardingFreeUsed: boolean;
   weeklyUsesCount: number;
   weeklyWindowStartedAt: number;
-  rewardedCredits: number;
-  rewardedDailyCount: number;
-  rewardedWindowStartedAt: number;
   changed: boolean;
 };
 
@@ -61,21 +45,12 @@ function getEffectiveGateState(gate: UserGate, nowMs: number): EffectiveGateStat
     typeof gate.weeklyWindowStartedAt === "number" &&
     Number.isFinite(gate.weeklyWindowStartedAt) &&
     gate.weeklyWindowStartedAt > 0;
-  const hasValidRewardedWindowStart =
-    typeof gate.rewardedWindowStartedAt === "number" &&
-    Number.isFinite(gate.rewardedWindowStartedAt) &&
-    gate.rewardedWindowStartedAt > 0;
 
   let weeklyWindowStartedAt: number = hasValidWeeklyWindowStart
     ? (gate.weeklyWindowStartedAt as number)
     : nowMs;
-  let rewardedWindowStartedAt: number = hasValidRewardedWindowStart
-    ? (gate.rewardedWindowStartedAt as number)
-    : nowMs;
   let weeklyUsesCount = gate.weeklyUsesCount;
-  let rewardedDailyCount = gate.rewardedDailyCount;
-  let rewardedCredits = gate.rewardedCredits;
-  let changed = !hasValidWeeklyWindowStart || !hasValidRewardedWindowStart;
+  let changed = !hasValidWeeklyWindowStart;
 
   const weeklyElapsedMs = nowMs - weeklyWindowStartedAt;
   const shouldResetWeeklyWindow = weeklyElapsedMs >= WEEKLY_FREE_WINDOW_MS || weeklyElapsedMs < 0;
@@ -85,28 +60,10 @@ function getEffectiveGateState(gate: UserGate, nowMs: number): EffectiveGateStat
     changed = true;
   }
 
-  const rewardedElapsedMs = nowMs - rewardedWindowStartedAt;
-  const shouldResetRewardedWindow = rewardedElapsedMs >= REWARDED_WINDOW_MS || rewardedElapsedMs < 0;
-  if (shouldResetRewardedWindow) {
-    rewardedWindowStartedAt = nowMs;
-    rewardedDailyCount = 0;
-    changed = true;
-  }
-
-  if (!Number.isFinite(rewardedCredits) || rewardedCredits < 0) {
-    rewardedCredits = 0;
-    changed = true;
-  }
-
-  rewardedCredits = Math.floor(rewardedCredits);
-
   return {
     onboardingFreeUsed: gate.onboardingFreeUsed,
     weeklyUsesCount,
     weeklyWindowStartedAt,
-    rewardedCredits,
-    rewardedDailyCount,
-    rewardedWindowStartedAt,
     changed,
   };
 }
@@ -121,10 +78,14 @@ async function persistEffectiveGateStateIfNeeded(
     onboardingFreeUsed: effectiveGate.onboardingFreeUsed,
     weeklyUsesCount: effectiveGate.weeklyUsesCount,
     weeklyWindowStartedAt: effectiveGate.weeklyWindowStartedAt,
-    rewardedCredits: effectiveGate.rewardedCredits,
-    rewardedDailyCount: effectiveGate.rewardedDailyCount,
-    rewardedWindowStartedAt: effectiveGate.rewardedWindowStartedAt,
   });
+}
+
+async function loadEffectiveGate(uid: string): Promise<EffectiveGateState> {
+  const gate = await getOrCreateUserGate(uid);
+  const effectiveGate = getEffectiveGateState(gate, Date.now());
+  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
+  return effectiveGate;
 }
 
 export async function canRunAiInterpretation(): Promise<GateCheckResult> {
@@ -139,9 +100,7 @@ export async function canRunAiInterpretation(): Promise<GateCheckResult> {
     // Continue with local gate checks if RevenueCat is unavailable.
   }
 
-  const gate = await getOrCreateUserGate(uid);
-  const effectiveGate = getEffectiveGateState(gate, Date.now());
-  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
+  const effectiveGate = await loadEffectiveGate(uid);
 
   if (!effectiveGate.onboardingFreeUsed) {
     return { allowed: true, reason: "free", freeAccessType: "onboarding", uid };
@@ -149,10 +108,6 @@ export async function canRunAiInterpretation(): Promise<GateCheckResult> {
 
   if (effectiveGate.weeklyUsesCount < WEEKLY_FREE_LIMIT) {
     return { allowed: true, reason: "free", freeAccessType: "weekly", uid };
-  }
-
-  if (effectiveGate.rewardedCredits > 0) {
-    return { allowed: true, reason: "rewarded", uid };
   }
 
   return { allowed: false, reason: "blocked", uid };
@@ -170,9 +125,7 @@ export async function consumeGateUse(gate: GateAllowedResult): Promise<GateUseCo
     // Fall through to local gate update.
   }
 
-  const currentGate = await getOrCreateUserGate(uid);
-  const effectiveGate = getEffectiveGateState(currentGate, Date.now());
-  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
+  const effectiveGate = await loadEffectiveGate(uid);
 
   if (gate.reason === "free" && gate.freeAccessType === "onboarding") {
     if (!effectiveGate.onboardingFreeUsed) {
@@ -197,34 +150,7 @@ export async function consumeGateUse(gate: GateAllowedResult): Promise<GateUseCo
     return { kind: "none" };
   }
 
-  if (gate.reason === "rewarded") {
-    if (effectiveGate.rewardedCredits > 0) {
-      await setUserGateState(uid, {
-        rewardedCredits: effectiveGate.rewardedCredits - 1,
-        rewardedDailyCount: effectiveGate.rewardedDailyCount,
-        rewardedWindowStartedAt: effectiveGate.rewardedWindowStartedAt,
-      });
-      return { kind: "rewarded_credit" };
-    }
-    return { kind: "none" };
-  }
-
   return { kind: "premium" };
-}
-
-export async function getRewardedAdAvailability(uid: string): Promise<RewardedAvailabilityResult> {
-  const gate = await getOrCreateUserGate(uid);
-  const effectiveGate = getEffectiveGateState(gate, Date.now());
-  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
-
-  const remainingDaily = Math.max(0, REWARDED_DAILY_LIMIT - effectiveGate.rewardedDailyCount);
-  const resetsAt = effectiveGate.rewardedWindowStartedAt + REWARDED_WINDOW_MS;
-
-  if (remainingDaily <= 0) {
-    return { canWatchAd: false, remainingDaily: 0, resetsAt };
-  }
-
-  return { canWatchAd: true, remainingDaily, resetsAt };
 }
 
 export async function getFreeCreditStatus(uid: string): Promise<FreeCreditStatus> {
@@ -236,64 +162,14 @@ export async function getFreeCreditStatus(uid: string): Promise<FreeCreditStatus
     // Continue with local gate state if RevenueCat is unavailable.
   }
 
-  const gate = await getOrCreateUserGate(uid);
-  const effectiveGate = getEffectiveGateState(gate, Date.now());
-  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
+  const effectiveGate = await loadEffectiveGate(uid);
 
   const onboardingAvailable = effectiveGate.onboardingFreeUsed ? 0 : 1;
-  const weeklyAvailable = effectiveGate.weeklyUsesCount < WEEKLY_FREE_LIMIT ? 1 : 0;
-  const totalFreeCreditsAvailable =
-    onboardingAvailable + weeklyAvailable + effectiveGate.rewardedCredits;
-  const remainingDailyRewarded = Math.max(
-    0,
-    REWARDED_DAILY_LIMIT - effectiveGate.rewardedDailyCount
-  );
-  const rewardedResetsAt = effectiveGate.rewardedWindowStartedAt + REWARDED_WINDOW_MS;
+  const weeklyAvailable = Math.max(0, WEEKLY_FREE_LIMIT - effectiveGate.weeklyUsesCount);
 
   return {
     isPremium,
-    totalFreeCreditsAvailable,
-    remainingDailyRewarded,
-    rewardedResetsAt,
-  };
-}
-
-export async function grantRewardedCredit(uid: string): Promise<GrantRewardedCreditResult> {
-  try {
-    const isPremium = await isPremiumForUid(uid);
-    if (isPremium) {
-      return { granted: false, reason: "premium" };
-    }
-  } catch {
-    // Continue with local gate update.
-  }
-
-  const gate = await getOrCreateUserGate(uid);
-  const effectiveGate = getEffectiveGateState(gate, Date.now());
-  await persistEffectiveGateStateIfNeeded(uid, effectiveGate);
-
-  if (effectiveGate.rewardedDailyCount >= REWARDED_DAILY_LIMIT) {
-    return {
-      granted: false,
-      reason: "daily_cap_reached",
-      remainingDaily: 0,
-      resetsAt: effectiveGate.rewardedWindowStartedAt + REWARDED_WINDOW_MS,
-    };
-  }
-
-  const nextRewardedCredits = effectiveGate.rewardedCredits + 1;
-  const nextDailyCount = effectiveGate.rewardedDailyCount + 1;
-  const remainingDaily = Math.max(0, REWARDED_DAILY_LIMIT - nextDailyCount);
-
-  await setUserGateState(uid, {
-    rewardedCredits: nextRewardedCredits,
-    rewardedDailyCount: nextDailyCount,
-    rewardedWindowStartedAt: effectiveGate.rewardedWindowStartedAt,
-  });
-
-  return {
-    granted: true,
-    rewardedCredits: nextRewardedCredits,
-    remainingDaily,
+    totalFreeCreditsAvailable: onboardingAvailable + weeklyAvailable,
+    weeklyFreeResetsAt: effectiveGate.weeklyWindowStartedAt + WEEKLY_FREE_WINDOW_MS,
   };
 }

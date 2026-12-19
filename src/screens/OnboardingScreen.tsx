@@ -3,6 +3,7 @@ import { Alert, Pressable, Text, View } from "react-native";
 import { t } from "../i18n";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
+import { requestAppTrackingPermission } from "../services/trackingPermission";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Onboarding">;
 
@@ -50,6 +51,9 @@ function Dots({ activeIndex = 0, total = 2 }: { activeIndex?: number; total?: nu
 export function OnboardingScreen({ navigation }: Props) {
   const onStartPress = async () => {
     try {
+      // Ask for iOS tracking permission here, early and away from the paywall, so ad
+      // networks can attribute this install and its later subscription.
+      await requestAppTrackingPermission();
       navigation.reset({
         index: 0,
         routes: [

@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import Purchases, {
   type CustomerInfo,
+  type PurchasesOffering,
   type PurchasesPackage,
   PACKAGE_TYPE,
 } from "react-native-purchases";
@@ -13,12 +14,6 @@ import {
   REVENUECAT_OFFERING_ID,
 } from "../config/revenuecat";
 import { ensureAnonymousAuth } from "./auth";
-
-type RevenueCatOfferingPackages = {
-  weekly?: PurchasesPackage;
-  monthly?: PurchasesPackage;
-  yearly?: PurchasesPackage;
-};
 
 export type SubscriptionPlanInterval = "weekly" | "monthly" | "yearly" | "unknown";
 
@@ -41,8 +36,29 @@ function getRevenueCatApiKey() {
   return Platform.OS === "ios" ? REVENUECAT_IOS_API_KEY : REVENUECAT_ANDROID_API_KEY;
 }
 
-function isPremiumActive(customerInfo: CustomerInfo) {
+export function isPremiumActive(customerInfo: CustomerInfo) {
   return Boolean(customerInfo.entitlements.active[REVENUECAT_ENTITLEMENT_ID]);
+}
+
+/** True when the active premium entitlement is in its free-trial period. */
+export function isPremiumTrial(customerInfo: CustomerInfo): boolean {
+  const entitlement = customerInfo.entitlements.active[REVENUECAT_ENTITLEMENT_ID];
+  return entitlement?.periodType?.toUpperCase() === "TRIAL";
+}
+
+export function getPlanIntervalFromPackage(
+  pkg: PurchasesPackage | null | undefined
+): SubscriptionPlanInterval {
+  switch (pkg?.packageType) {
+    case PACKAGE_TYPE.WEEKLY:
+      return "weekly";
+    case PACKAGE_TYPE.MONTHLY:
+      return "monthly";
+    case PACKAGE_TYPE.ANNUAL:
+      return "yearly";
+    default:
+      return "unknown";
+  }
 }
 
 export async function configureRevenueCat(): Promise<void> {
@@ -73,27 +89,18 @@ export async function getIsPremium(): Promise<boolean> {
   return isPremiumActive(customerInfo);
 }
 
-export async function getCurrentOfferingPackages(): Promise<RevenueCatOfferingPackages> {
+/** Premium status for the signed-in (anonymous) Firebase user. */
+export async function getIsPremiumForCurrentUser(): Promise<boolean> {
+  const { uid } = await ensureAnonymousAuth();
+  await syncRevenueCatUser(uid);
+  return getIsPremium();
+}
+
+/** The offering the paywall shows: the configured one, falling back to RevenueCat's current. */
+export async function getPaywallOffering(): Promise<PurchasesOffering | null> {
   await configureRevenueCat();
   const offerings = await Purchases.getOfferings();
-  const offering =
-    offerings.all[REVENUECAT_OFFERING_ID] ?? offerings.current ?? null;
-
-  if (!offering) {
-    return {};
-  }
-
-  const weekly = offering.availablePackages.find(
-    (pkg) => pkg.packageType === PACKAGE_TYPE.WEEKLY
-  );
-  const monthly = offering.availablePackages.find(
-    (pkg) => pkg.packageType === PACKAGE_TYPE.MONTHLY
-  );
-  const yearly = offering.availablePackages.find(
-    (pkg) => pkg.packageType === PACKAGE_TYPE.ANNUAL
-  );
-
-  return { weekly, monthly, yearly };
+  return offerings.all[REVENUECAT_OFFERING_ID] ?? offerings.current ?? null;
 }
 
 export async function purchasePlan(
@@ -154,30 +161,11 @@ export async function setRevenueCatFacebookAnonymousId(
   });
 }
 
-export async function getActiveSubscriptionPlanInterval(): Promise<SubscriptionPlanInterval> {
-  const { uid } = await ensureAnonymousAuth();
-  await syncRevenueCatUser(uid);
-
-  const customerInfo = await Purchases.getCustomerInfo();
-  const entitlement =
-    customerInfo.entitlements.all[REVENUECAT_ENTITLEMENT_ID] ?? null;
-
-  if (!entitlement || !entitlement.isActive) {
-    return "unknown";
-  }
-
-  const productIdentifier = entitlement.productIdentifier;
-  const { weekly, monthly, yearly } = await getCurrentOfferingPackages();
-
-  if (weekly?.product.identifier === productIdentifier) {
-    return "weekly";
-  }
-  if (monthly?.product.identifier === productIdentifier) {
-    return "monthly";
-  }
-  if (yearly?.product.identifier === productIdentifier) {
-    return "yearly";
-  }
-
-  return "unknown";
+/**
+ * Sends IDFA/IDFV and other device identifiers to RevenueCat so its ad-network integrations
+ * (Meta, TikTok, Google) can attribute purchases. Call after the iOS tracking prompt resolves.
+ */
+export async function collectRevenueCatDeviceIdentifiers(): Promise<void> {
+  await configureRevenueCat();
+  await Purchases.collectDeviceIdentifiers();
 }

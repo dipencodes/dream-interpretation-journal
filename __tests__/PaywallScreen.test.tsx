@@ -1,10 +1,18 @@
 import React from "react";
+import { Alert } from "react-native";
 import ReactTestRenderer, { act } from "react-test-renderer";
-import { AdEventType, RewardedAd, RewardedAdEventType } from "react-native-google-mobile-ads";
+import RevenueCatUI from "react-native-purchases-ui";
 import { PaywallScreen } from "../src/screens/PaywallScreen";
 import { ensureAnonymousAuth } from "../src/services/auth";
-import { getFreeCreditStatus, grantRewardedCredit } from "../src/services/paywallGate";
-import { trackRewardedCreditGranted } from "../src/services/tracking";
+import { getFreeCreditStatus } from "../src/services/paywallGate";
+import { getIsPremium, getPaywallOffering } from "../src/services/revenuecat";
+import { markPaywallContinuationUnlocked } from "../src/services/paywallContinuation";
+import {
+  trackPaywallCheckoutStarted,
+  trackPaywallClosed,
+  trackPaywallViewed,
+  trackPurchase,
+} from "../src/services/tracking";
 
 jest.mock("../src/services/auth", () => ({
   ensureAnonymousAuth: jest.fn(),
@@ -12,288 +20,242 @@ jest.mock("../src/services/auth", () => ({
 
 jest.mock("../src/services/paywallGate", () => ({
   getFreeCreditStatus: jest.fn(),
-  grantRewardedCredit: jest.fn(),
 }));
 
-jest.mock("../src/services/revenuecat", () => ({
-  getActiveSubscriptionPlanInterval: jest.fn(async () => "unknown"),
-  syncRevenueCatUser: jest.fn(async () => {}),
-}));
-
-jest.mock("../src/services/metaAttribution", () => ({
-  ensureMetaTrackingConsentBeforePaywall: jest.fn(async () => {}),
-}));
+jest.mock("../src/services/revenuecat", () => {
+  const actual = jest.requireActual("../src/services/revenuecat");
+  return {
+    ...actual,
+    getIsPremium: jest.fn(),
+    getPaywallOffering: jest.fn(),
+    syncRevenueCatUser: jest.fn(async () => {}),
+  };
+});
 
 jest.mock("../src/services/paywallContinuation", () => ({
-  markPaywallContinuationRewarded: jest.fn(async () => {}),
-}));
-
-jest.mock("../src/services/adMob", () => ({
-  initializeAdMobSdk: jest.fn(async () => {}),
+  markPaywallContinuationUnlocked: jest.fn(async () => {}),
 }));
 
 jest.mock("../src/services/tracking", () => ({
-  normalizeTrackingErrorCode: jest.fn(() => "unknown"),
-  trackPaywallClosed: jest.fn(async () => {}),
   trackPaywallCheckoutStarted: jest.fn(async () => {}),
-  trackPaywallRewardedOptionViewed: jest.fn(async () => {}),
+  trackPaywallClosed: jest.fn(async () => {}),
   trackPaywallViewed: jest.fn(async () => {}),
-  trackRewardedAdCapReached: jest.fn(async () => {}),
-  trackRewardedAdLoadFailed: jest.fn(async () => {}),
-  trackRewardedAdLoadSucceeded: jest.fn(async () => {}),
-  trackRewardedAdRewardEarned: jest.fn(async () => {}),
-  trackRewardedCreditGranted: jest.fn(async () => {}),
-  trackRewardedAdShowFailed: jest.fn(async () => {}),
-  trackRewardedAdShowSucceeded: jest.fn(async () => {}),
-  trackSubscriptionPurchaseSuccess: jest.fn(async () => {}),
+  trackPurchase: jest.fn(async () => {}),
 }));
+
+const ENTITLEMENT_ID = "Dream Interpretation Journal Pro";
+
+const YEARLY_PACKAGE = {
+  identifier: "$rc_annual",
+  packageType: "ANNUAL",
+  product: { identifier: "dream_pro_yearly:yearly-base", price: 29.99, currencyCode: "USD" },
+};
+const WEEKLY_PACKAGE = {
+  identifier: "$rc_weekly",
+  packageType: "WEEKLY",
+  product: { identifier: "dream_pro_weekly", price: 4.99, currencyCode: "USD" },
+};
+const OFFERING = {
+  identifier: "default",
+  availablePackages: [YEARLY_PACKAGE, WEEKLY_PACKAGE],
+};
+
+function customerInfo(entitlement: { periodType: string } | null) {
+  return {
+    entitlements: {
+      active: entitlement ? { [ENTITLEMENT_ID]: entitlement } : {},
+      all: {},
+    },
+  };
+}
 
 const mockEnsureAnonymousAuth = ensureAnonymousAuth as jest.MockedFunction<
   typeof ensureAnonymousAuth
 >;
-const mockGetFreeCreditStatus = getFreeCreditStatus as jest.MockedFunction<typeof getFreeCreditStatus>;
-const mockGrantRewardedCredit = grantRewardedCredit as jest.MockedFunction<
-  typeof grantRewardedCredit
+const mockGetIsPremium = getIsPremium as jest.MockedFunction<typeof getIsPremium>;
+const mockGetPaywallOffering = getPaywallOffering as jest.MockedFunction<
+  typeof getPaywallOffering
 >;
-const mockTrackRewardedCreditGranted = trackRewardedCreditGranted as jest.MockedFunction<
-  typeof trackRewardedCreditGranted
+const mockGetFreeCreditStatus = getFreeCreditStatus as jest.MockedFunction<
+  typeof getFreeCreditStatus
 >;
+const mockPaywall = RevenueCatUI.Paywall as unknown as jest.Mock;
 
-function flattenText(children: React.ReactNode): string {
-  if (Array.isArray(children)) {
-    return children.map(flattenText).join("");
-  }
-  if (children === null || children === undefined || typeof children === "boolean") {
-    return "";
-  }
-  return String(children);
+function lastPaywallProps() {
+  const calls = mockPaywall.mock.calls;
+  if (calls.length === 0) throw new Error("Paywall was not rendered");
+  return calls[calls.length - 1][0];
 }
 
-function hasText(root: ReactTestRenderer.ReactTestInstance, text: string): boolean {
-  return (
-    root.findAll(
-      (node) => node.type === "Text" && flattenText(node.props.children).includes(text)
-    ).length > 0
-  );
-}
-
-function findPressableByText(
-  root: ReactTestRenderer.ReactTestInstance,
-  text: string
-): ReactTestRenderer.ReactTestInstance {
-  const pressables = root.findAll((node) => typeof node.props?.onPress === "function");
-  const target = pressables.find((node) =>
-    node.findAll(
-      (child) => child.type === "Text" && flattenText(child.props.children).includes(text)
-    ).length > 0
-  );
-
-  if (!target) {
-    throw new Error(`Could not find pressable with text: ${text}`);
-  }
-
-  return target;
-}
-
-function createRewardedAdMock(options: { earnReward: boolean }) {
-  const listeners = new Map<string, Set<(payload?: unknown) => void>>();
-
-  const emit = (eventType: string, payload?: unknown) => {
-    const eventListeners = listeners.get(eventType);
-    if (!eventListeners) return;
-    eventListeners.forEach((listener) => listener(payload));
-  };
-
+function createNavigation() {
   return {
-    addAdEventListener: (eventType: string, listener: (payload?: unknown) => void) => {
-      if (!listeners.has(eventType)) {
-        listeners.set(eventType, new Set());
-      }
-      listeners.get(eventType)?.add(listener);
-      return () => listeners.get(eventType)?.delete(listener);
-    },
-    load: () => {
-      emit(RewardedAdEventType.LOADED);
-    },
-    show: async () => {
-      if (options.earnReward) {
-        emit(RewardedAdEventType.EARNED_REWARD, { amount: 1, type: "interpretation" });
-      }
-      emit(AdEventType.CLOSED);
-    },
+    navigate: jest.fn(),
+    goBack: jest.fn(),
+    canGoBack: jest.fn(() => true),
+    reset: jest.fn(),
   };
 }
 
-async function flushAsync() {
+async function renderPaywall(params: Record<string, unknown>) {
+  const navigation = createNavigation();
+  const route = { key: "paywall", name: "Paywall", params };
+  let renderer: ReactTestRenderer.ReactTestRenderer;
   await act(async () => {
-    await Promise.resolve();
+    renderer = ReactTestRenderer.create(
+      <PaywallScreen navigation={navigation as any} route={route as any} />
+    );
   });
   await act(async () => {
     await Promise.resolve();
   });
+  return { navigation, renderer: renderer! };
 }
 
-describe("PaywallScreen credit display", () => {
+describe("PaywallScreen", () => {
+  let alertSpy: jest.SpyInstance;
+
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(RewardedAd, "createForAdRequest").mockImplementation(
-      () => createRewardedAdMock({ earnReward: true }) as any
-    );
+    alertSpy = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     mockEnsureAnonymousAuth.mockResolvedValue({ uid: "u1" });
+    mockGetIsPremium.mockResolvedValue(false);
+    mockGetPaywallOffering.mockResolvedValue(OFFERING as any);
     mockGetFreeCreditStatus.mockResolvedValue({
       isPremium: false,
-      totalFreeCreditsAvailable: 5,
-      remainingDailyRewarded: 2,
-      rewardedResetsAt: Date.UTC(2026, 3, 13, 12, 0, 0),
-    });
-    mockGrantRewardedCredit.mockResolvedValue({
-      granted: true,
-      rewardedCredits: 6,
-      remainingDaily: 1,
+      totalFreeCreditsAvailable: 0,
+      weeklyFreeResetsAt: Date.UTC(2026, 11, 24, 12, 0, 0),
     });
   });
 
   afterEach(() => {
-    jest.restoreAllMocks();
+    alertSpy.mockRestore();
   });
 
-  it("shows reward-mode copy with totals and hides premium CTA", async () => {
-    const navigation = {
-      navigate: jest.fn(),
-      goBack: jest.fn(),
-      canGoBack: jest.fn(() => true),
-      reset: jest.fn(),
-    };
-    const route = {
-      key: "paywall-reward",
-      name: "Paywall",
-      params: { entry: "reward" },
-    };
+  it("opens the RevenueCat paywall directly (no ad option) and tracks the view with its source", async () => {
+    await renderPaywall({ source: "gate" });
 
-    let renderer: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(
-        <PaywallScreen navigation={navigation as any} route={route as any} />
-      );
-    });
-    await flushAsync();
-
-    expect(hasText(renderer!.root, "Earn free credits")).toBe(true);
-    expect(hasText(renderer!.root, "Back")).toBe(true);
-    expect(hasText(renderer!.root, "Total free credits available: 5")).toBe(true);
-    expect(hasText(renderer!.root, "Ad credits left today: 2")).toBe(true);
-    expect(hasText(renderer!.root, "Explore Premium")).toBe(false);
-    expect(hasText(renderer!.root, "Keep using free Version")).toBe(false);
+    expect(lastPaywallProps().options).toEqual({ offering: OFFERING, displayCloseButton: true });
+    expect(trackPaywallViewed).toHaveBeenCalledWith({ source: "gate" });
   });
 
-  it("shows same total credit values in gate mode and keeps premium CTA", async () => {
-    const navigation = {
-      navigate: jest.fn(),
-      goBack: jest.fn(),
-      canGoBack: jest.fn(() => true),
-      reset: jest.fn(),
-    };
-    const route = {
-      key: "paywall-gate",
-      name: "Paywall",
-      params: { entry: "gate" },
-    };
-
-    let renderer: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(
-        <PaywallScreen navigation={navigation as any} route={route as any} />
-      );
+  it("tracks checkout and a single purchase event with price, currency and trial flag", async () => {
+    const { navigation } = await renderPaywall({
+      source: "first_reading",
+      continuationToken: "tok-1",
     });
-    await flushAsync();
+    const props = lastPaywallProps();
 
-    expect(hasText(renderer!.root, "Total free credits available: 5")).toBe(true);
-    expect(hasText(renderer!.root, "Ad credits left today: 2")).toBe(true);
-    expect(hasText(renderer!.root, "Explore Premium")).toBe(true);
+    await act(async () => {
+      props.onPurchaseStarted({ packageBeingPurchased: YEARLY_PACKAGE });
+    });
+    expect(trackPaywallCheckoutStarted).toHaveBeenCalledWith({
+      source: "first_reading",
+      plan: "yearly",
+      product_id: "dream_pro_yearly:yearly-base",
+    });
+
+    await act(async () => {
+      await props.onPurchaseCompleted({
+        customerInfo: customerInfo({ periodType: "TRIAL" }),
+        storeTransaction: {
+          transactionIdentifier: "GPA.1234",
+          productIdentifier: "dream_pro_yearly",
+          purchaseDate: "2026-12-17T10:00:00Z",
+        },
+      });
+    });
+
+    expect(trackPurchase).toHaveBeenCalledTimes(1);
+    expect(trackPurchase).toHaveBeenCalledWith({
+      value: 29.99,
+      currency: "USD",
+      plan: "yearly",
+      product_id: "dream_pro_yearly",
+      transaction_id: "GPA.1234",
+      is_trial: true,
+      source: "first_reading",
+    });
+    expect(markPaywallContinuationUnlocked).toHaveBeenCalledWith("tok-1");
+
+    // Success alert closes the paywall exactly once, even if the paywall also reports dismiss.
+    const okButton = alertSpy.mock.calls[0][2][0];
+    await act(async () => {
+      okButton.onPress();
+      await lastPaywallProps().onDismiss();
+    });
+    expect(navigation.goBack).toHaveBeenCalledTimes(1);
+    expect(trackPaywallClosed).not.toHaveBeenCalled();
   });
 
-  it("tracks rewarded_credit_granted with entry and remaining count when grant succeeds", async () => {
-    const navigation = {
-      navigate: jest.fn(),
-      goBack: jest.fn(),
-      canGoBack: jest.fn(() => true),
-      reset: jest.fn(),
-    };
-    const route = {
-      key: "paywall-reward-success",
-      name: "Paywall",
-      params: { entry: "reward" },
-    };
+  it("still tracks the purchase when the paywall reports dismiss before purchase completion", async () => {
+    await renderPaywall({ source: "locked_reflection" });
+    const props = lastPaywallProps();
 
-    let renderer: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
-      renderer = ReactTestRenderer.create(
-        <PaywallScreen navigation={navigation as any} route={route as any} />
-      );
+      props.onPurchaseStarted({ packageBeingPurchased: WEEKLY_PACKAGE });
     });
-    await flushAsync();
-
-    const watchButton = findPressableByText(renderer!.root, "Watch ad for 1 free interpretation");
     await act(async () => {
-      watchButton.props.onPress();
-      await Promise.resolve();
+      await props.onDismiss();
     });
-    await flushAsync();
-
-    expect(mockTrackRewardedCreditGranted).toHaveBeenCalledWith({
-      entry: "reward",
-      remaining_daily_rewarded: 1,
-    });
-  });
-
-  it("does not track rewarded_credit_granted when grant fails or reward is not earned", async () => {
-    const navigation = {
-      navigate: jest.fn(),
-      goBack: jest.fn(),
-      canGoBack: jest.fn(() => true),
-      reset: jest.fn(),
-    };
-    const route = {
-      key: "paywall-gate-no-reward",
-      name: "Paywall",
-      params: { entry: "gate" },
-    };
-
-    mockGrantRewardedCredit.mockResolvedValueOnce({
-      granted: false,
-      reason: "daily_cap_reached",
-      remainingDaily: 0,
-      resetsAt: Date.UTC(2026, 3, 13, 12, 0, 0),
-    });
-
-    let renderer: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
-      renderer = ReactTestRenderer.create(
-        <PaywallScreen navigation={navigation as any} route={route as any} />
-      );
+      await props.onPurchaseCompleted({
+        customerInfo: customerInfo({ periodType: "NORMAL" }),
+        storeTransaction: {
+          transactionIdentifier: "2000000123",
+          productIdentifier: "dream_pro_weekly",
+          purchaseDate: "2026-12-17T10:00:00Z",
+        },
+      });
     });
-    await flushAsync();
 
-    const watchButton = findPressableByText(renderer!.root, "Watch ad for 1 free interpretation");
-    await act(async () => {
-      watchButton.props.onPress();
-      await Promise.resolve();
-    });
-    await flushAsync();
-
-    expect(mockTrackRewardedCreditGranted).not.toHaveBeenCalled();
-
-    (RewardedAd.createForAdRequest as jest.Mock).mockReturnValueOnce(
-      createRewardedAdMock({ earnReward: false }) as any
+    expect(trackPurchase).toHaveBeenCalledWith(
+      expect.objectContaining({ value: 4.99, plan: "weekly", is_trial: false })
     );
+  });
+
+  it("finds the purchased package by product id when purchase-start was not reported", async () => {
+    await renderPaywall({ source: "direct" });
 
     await act(async () => {
-      watchButton.props.onPress();
-      await Promise.resolve();
+      await lastPaywallProps().onPurchaseCompleted({
+        customerInfo: customerInfo({ periodType: "NORMAL" }),
+        storeTransaction: {
+          transactionIdentifier: "t-2",
+          productIdentifier: "dream_pro_yearly",
+          purchaseDate: "2026-12-17T10:00:00Z",
+        },
+      });
     });
-    await flushAsync();
 
-    expect(mockTrackRewardedCreditGranted).not.toHaveBeenCalled();
-    expect(mockGrantRewardedCredit).toHaveBeenCalledTimes(1);
+    expect(trackPurchase).toHaveBeenCalledWith(
+      expect.objectContaining({ value: 29.99, currency: "USD", plan: "yearly" })
+    );
+  });
+
+  it("on dismiss from the free-limit gate, closes and says when the next free reading unlocks", async () => {
+    const { navigation } = await renderPaywall({ source: "gate" });
+
+    await act(async () => {
+      await lastPaywallProps().onDismiss();
+    });
+
+    expect(navigation.goBack).toHaveBeenCalledTimes(1);
+    expect(trackPaywallClosed).toHaveBeenCalledWith({ source: "gate", result: "dismissed" });
+    expect(trackPurchase).not.toHaveBeenCalled();
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Weekly free interpretation used",
+      expect.stringContaining("Your next free interpretation unlocks on")
+    );
+  });
+
+  it("closes straight away for users who are already premium", async () => {
+    mockGetIsPremium.mockResolvedValue(true);
+
+    const { navigation } = await renderPaywall({ source: "gate", continuationToken: "tok-3" });
+
+    expect(navigation.goBack).toHaveBeenCalledTimes(1);
+    expect(markPaywallContinuationUnlocked).toHaveBeenCalledWith("tok-3");
+    expect(mockPaywall).not.toHaveBeenCalled();
+    expect(trackPaywallViewed).not.toHaveBeenCalled();
   });
 });

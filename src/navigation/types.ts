@@ -1,5 +1,6 @@
 import type { DreamRecord } from "../services/dreamStorage";
 import type { InterpretMethodKey } from "../services/appPreferences";
+import type { PaywallSource } from "../services/tracking";
 
 export type DreamFlowContext = "journal" | "playground";
 export type DreamPostCreateBackTarget = "home" | "journal" | "playground";
@@ -14,7 +15,7 @@ export type RootStackParamList = {
   NotificationSettings: undefined;
   Paywall:
     | {
-        entry?: "gate" | "direct" | "reward";
+        source?: PaywallSource;
         continuationToken?: string;
       }
     | undefined;
@@ -44,5 +45,7 @@ export type RootStackParamList = {
     dream: DreamRecord;
     context?: DreamFlowContext;
     promptReviewAfterSuccess?: boolean;
+    /** Set after the user's first (onboarding) free reading to open the paywall. */
+    showPaywallAfterFirstReading?: boolean;
   };
 };

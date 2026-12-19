@@ -17,6 +17,7 @@ import {
   type DreamRecord,
 } from "../services/dreamStorage";
 import { getPreferredName, setPreferredName } from "../services/userProfile";
+import { requestAppTrackingPermission } from "../services/trackingPermission";
 import { t } from "../i18n";
 import { BottomTabDock } from "../components/BottomTabDock";
 import {
@@ -168,6 +169,17 @@ export function HomeScreen({ navigation }: Props) {
     useCallback(() => {
       loadHomeData();
     }, [loadHomeData])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      // Existing users who finished onboarding before the tracking prompt existed get asked
+      // here. No-op if already answered (or on Android); runs at most once per launch.
+      const timer = setTimeout(() => {
+        requestAppTrackingPermission();
+      }, 800);
+      return () => clearTimeout(timer);
+    }, [])
   );
 
   const stats = useMemo(() => {
