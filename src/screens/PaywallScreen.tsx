@@ -1,536 +1,257 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
-import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import RevenueCatUI, { PAYWALL_RESULT } from "react-native-purchases-ui";
-import {
-  AdEventType,
-  RewardedAd,
-  RewardedAdEventType,
-} from "react-native-google-mobile-ads";
+import RevenueCatUI from "react-native-purchases-ui";
+import type {
+  CustomerInfo,
+  PurchasesOffering,
+  PurchasesPackage,
+  PurchasesStoreTransaction,
+} from "react-native-purchases";
 import type { RootStackParamList } from "../navigation/types";
-import { REVENUECAT_ENTITLEMENT_ID } from "../config/revenuecat";
-import { getRewardedAdUnitId } from "../config/admob";
 import { t } from "../i18n";
 import { ensureAnonymousAuth } from "../services/auth";
 import {
-  getActiveSubscriptionPlanInterval,
+  getIsPremium,
+  getPaywallOffering,
+  getPlanIntervalFromPackage,
+  isPremiumActive,
+  isPremiumTrial,
   syncRevenueCatUser,
 } from "../services/revenuecat";
+import { getFreeCreditStatus } from "../services/paywallGate";
 import {
-  getFreeCreditStatus,
-  grantRewardedCredit,
-} from "../services/paywallGate";
-import {
-  normalizeTrackingErrorCode,
-  trackPaywallClosed,
+  type PaywallSource,
   trackPaywallCheckoutStarted,
-  trackPaywallRewardedOptionViewed,
+  trackPaywallClosed,
   trackPaywallViewed,
-  trackRewardedAdCapReached,
-  trackRewardedAdLoadFailed,
-  trackRewardedAdLoadSucceeded,
-  trackRewardedCreditGranted,
-  trackRewardedAdRewardEarned,
-  trackRewardedAdShowFailed,
-  trackRewardedAdShowSucceeded,
-  trackSubscriptionPurchaseSuccess,
+  trackPurchase,
 } from "../services/tracking";
-import { ensureMetaTrackingConsentBeforePaywall } from "../services/metaAttribution";
-import { markPaywallContinuationRewarded } from "../services/paywallContinuation";
-import { initializeAdMobSdk } from "../services/adMob";
+import { markPaywallContinuationUnlocked } from "../services/paywallContinuation";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Paywall">;
 
-type RewardedOutcome = "earned" | "closed_without_reward";
+type LoadState = "loading" | "ready" | "error";
 
-function formatResetTime(unixMs: number): string {
+function findPackageForProduct(
+  offering: PurchasesOffering | null,
+  productIdentifier: string
+): PurchasesPackage | null {
+  if (!offering) return null;
+  // Google Play product ids may carry a ":basePlanId" suffix on one side only.
+  const baseId = productIdentifier.split(":")[0];
+  return (
+    offering.availablePackages.find(
+      (pkg) =>
+        pkg.product.identifier === productIdentifier ||
+        pkg.product.identifier.split(":")[0] === baseId
+    ) ?? null
+  );
+}
+
+function formatDate(unixMs: number): string {
   try {
-    return new Date(unixMs).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
+    return new Date(unixMs).toLocaleDateString(undefined, {
+      weekday: "long",
+      month: "short",
+      day: "numeric",
     });
   } catch {
     return "";
   }
 }
 
-function formatResetLabel(unixMs: number): string {
-  try {
-    const now = new Date();
-    const resetDate = new Date(unixMs);
-
-    const nowDayStartMs = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate()
-    ).getTime();
-    const resetDayStartMs = new Date(
-      resetDate.getFullYear(),
-      resetDate.getMonth(),
-      resetDate.getDate()
-    ).getTime();
-    const dayDiff = Math.round((resetDayStartMs - nowDayStartMs) / (24 * 60 * 60 * 1000));
-
-    if (dayDiff === 0) {
-      return t.paywall.rewardedResetsTodayAtLabel;
-    }
-
-    if (dayDiff === 1) {
-      return t.paywall.rewardedResetsTomorrowAtLabel;
-    }
-
-    return t.paywall.rewardedResetsAtLabel;
-  } catch {
-    return t.paywall.rewardedResetsAtLabel;
-  }
-}
-
-function loadRewardedAd(ad: ReturnType<typeof RewardedAd.createForAdRequest>): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const unsubscribeLoaded = ad.addAdEventListener(RewardedAdEventType.LOADED, () => {
-      unsubscribeLoaded();
-      unsubscribeError();
-      resolve();
-    });
-
-    const unsubscribeError = ad.addAdEventListener(AdEventType.ERROR, (error) => {
-      unsubscribeLoaded();
-      unsubscribeError();
-      reject(error ?? new Error("rewarded_load_failed"));
-    });
-
-    ad.load();
-  });
-}
-
-function showRewardedAdAndWaitForOutcome(
-  ad: ReturnType<typeof RewardedAd.createForAdRequest>,
-  onShowSucceeded: () => void
-): Promise<RewardedOutcome> {
-  return new Promise((resolve, reject) => {
-    let didEarnReward = false;
-
-    const unsubscribeEarned = ad.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
-      didEarnReward = true;
-    });
-
-    const unsubscribeClosed = ad.addAdEventListener(AdEventType.CLOSED, () => {
-      unsubscribeEarned();
-      unsubscribeClosed();
-      unsubscribeError();
-      resolve(didEarnReward ? "earned" : "closed_without_reward");
-    });
-
-    const unsubscribeError = ad.addAdEventListener(AdEventType.ERROR, (error) => {
-      unsubscribeEarned();
-      unsubscribeClosed();
-      unsubscribeError();
-      reject(error ?? new Error("rewarded_show_failed"));
-    });
-
-    (async () => {
-      try {
-        await ad.show();
-        onShowSucceeded();
-      } catch (error) {
-        unsubscribeEarned();
-        unsubscribeClosed();
-        unsubscribeError();
-        reject(error);
-      }
-    })();
-  });
-}
-
 export function PaywallScreen({ navigation, route }: Props) {
-  const isDirectEntry = route.params?.entry === "direct";
-  const isRewardEntry = route.params?.entry === "reward";
-  const rewardTrackingEntry: "gate" | "reward" | "unknown" =
-    route.params?.entry === "reward"
-      ? "reward"
-      : route.params?.entry === "gate"
-        ? "gate"
-        : "unknown";
+  const source: PaywallSource = route.params?.source ?? "direct";
   const continuationToken = route.params?.continuationToken;
 
-  const [isPresentingPremium, setIsPresentingPremium] = useState(isDirectEntry);
-  const [isRewarding, setIsRewarding] = useState(false);
-  const [premiumError, setPremiumError] = useState<string | null>(null);
-  const [rewardError, setRewardError] = useState<string | null>(null);
-  const [isPremiumUser, setIsPremiumUser] = useState(false);
-  const [totalFreeCredits, setTotalFreeCredits] = useState<number | null>(null);
-  const [rewardRemainingToday, setRewardRemainingToday] = useState<number | null>(null);
-  const [rewardResetsAt, setRewardResetsAt] = useState<number | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [offering, setOffering] = useState<PurchasesOffering | null>(null);
+  const packageBeingPurchasedRef = useRef<PurchasesPackage | null>(null);
+  const didCloseRef = useRef(false);
+  const didUnlockRef = useRef(false);
+  const didTrackPurchaseRef = useRef(false);
 
-  const refreshFreeCreditStatus = useCallback(async () => {
-    if (isDirectEntry) return;
-
-    try {
-      const { uid } = await ensureAnonymousAuth();
-      const status = await getFreeCreditStatus(uid);
-      setIsPremiumUser(status.isPremium);
-      setTotalFreeCredits(status.totalFreeCreditsAvailable);
-      setRewardRemainingToday(status.remainingDailyRewarded);
-      setRewardResetsAt(status.rewardedResetsAt);
-    } catch {
-      setIsPremiumUser(false);
-      setTotalFreeCredits(null);
-      setRewardRemainingToday(null);
-      setRewardResetsAt(null);
-    }
-  }, [isDirectEntry]);
-
-  const onBackFromRewardEntry = () => {
+  // Idempotent: the paywall can report dismiss and purchase in either order.
+  const close = useCallback(() => {
+    if (didCloseRef.current) return;
+    didCloseRef.current = true;
     if (navigation.canGoBack()) {
       navigation.goBack();
       return;
     }
+    navigation.reset({ index: 0, routes: [{ name: "Home" }] });
+  }, [navigation]);
 
-    navigation.reset({
-      index: 0,
-      routes: [{ name: "Home" }],
-    });
-  };
-
-  const presentRevenueCatPaywall = useCallback(async () => {
-    setIsPresentingPremium(true);
-    setPremiumError(null);
-
+  const load = useCallback(async () => {
+    setLoadState("loading");
     try {
-      await ensureMetaTrackingConsentBeforePaywall();
-      await trackPaywallCheckoutStarted();
-
       const { uid } = await ensureAnonymousAuth();
       await syncRevenueCatUser(uid);
 
-      const paywallResult = await RevenueCatUI.presentPaywallIfNeeded({
-        requiredEntitlementIdentifier: REVENUECAT_ENTITLEMENT_ID,
-        displayCloseButton: true,
-      });
-
-      if (paywallResult === PAYWALL_RESULT.PURCHASED) {
-        let planInterval: "weekly" | "monthly" | "yearly" | "unknown" = "unknown";
-        try {
-          planInterval = await getActiveSubscriptionPlanInterval();
-        } catch {
-          planInterval = "unknown";
+      if (await getIsPremium()) {
+        didUnlockRef.current = true;
+        if (continuationToken) {
+          await markPaywallContinuationUnlocked(continuationToken);
         }
-        await trackSubscriptionPurchaseSuccess(planInterval);
-        Alert.alert(
-          t.paywall.successTitle,
-          t.paywall.successMessage,
-          [
-            {
-              text: t.paywall.successOkCta,
-              onPress: () => navigation.goBack(),
-            },
-          ],
-          { cancelable: false }
-        );
+        close();
         return;
       }
 
-      if (paywallResult === PAYWALL_RESULT.RESTORED) {
-        await trackPaywallClosed({ result: "restored" });
-        navigation.goBack();
-        return;
+      const nextOffering = await getPaywallOffering();
+      if (!nextOffering) {
+        throw new Error("offering_unavailable");
       }
 
-      if (paywallResult === PAYWALL_RESULT.CANCELLED) {
-        await trackPaywallClosed({ result: "cancelled" });
-        if (isDirectEntry) {
-          navigation.goBack();
-        }
-        return;
-      }
-
-      if (paywallResult === PAYWALL_RESULT.NOT_PRESENTED) {
-        await trackPaywallClosed({ result: "not_presented" });
-        if (isDirectEntry) {
-          navigation.goBack();
-        }
-        return;
-      }
-
-      await trackPaywallClosed({ result: "unknown" });
-      setPremiumError(t.paywall.loadError);
-    } catch (error: any) {
-      setPremiumError(error?.message ?? t.paywall.loadError);
-    } finally {
-      setIsPresentingPremium(false);
+      setOffering(nextOffering);
+      setLoadState("ready");
+      await trackPaywallViewed({ source });
+    } catch {
+      setLoadState("error");
     }
-  }, [isDirectEntry, navigation]);
+  }, [close, continuationToken, source]);
 
-  const onWatchRewardedAd = useCallback(async () => {
-    if (isDirectEntry || isRewarding || isPresentingPremium) return;
+  useEffect(() => {
+    load();
+  }, [load]);
 
-    setIsRewarding(true);
-    setRewardError(null);
-
-    let didLoad = false;
-    let didShow = false;
-
-    try {
-      const { uid } = await ensureAnonymousAuth();
-      await initializeAdMobSdk();
-
-      const status = await getFreeCreditStatus(uid);
-      setIsPremiumUser(status.isPremium);
-      setTotalFreeCredits(status.totalFreeCreditsAvailable);
-      setRewardRemainingToday(status.remainingDailyRewarded);
-      setRewardResetsAt(status.rewardedResetsAt);
-
-      if (status.remainingDailyRewarded <= 0) {
-        await trackRewardedAdCapReached({ resets_at_unix_ms: status.rewardedResetsAt });
-        setRewardError(
-          `${t.paywall.rewardedCapReachedMessage} ${formatResetLabel(status.rewardedResetsAt)} ${formatResetTime(
-            status.rewardedResetsAt
-          )}.`
-        );
-        return;
-      }
-
-      const rewardedAd = RewardedAd.createForAdRequest(getRewardedAdUnitId());
-      await loadRewardedAd(rewardedAd);
-      didLoad = true;
-      await trackRewardedAdLoadSucceeded();
-
-      const outcome = await showRewardedAdAndWaitForOutcome(rewardedAd, () => {
-        didShow = true;
-      });
-
-      if (didShow) {
-        await trackRewardedAdShowSucceeded();
-      }
-
-      if (outcome !== "earned") {
-        setRewardError(t.paywall.rewardedNotEarnedMessage);
-        return;
-      }
-
-      const rewardGrantResult = await grantRewardedCredit(uid);
-
-      if (!rewardGrantResult.granted) {
-        if (rewardGrantResult.reason === "daily_cap_reached") {
-          await trackRewardedAdCapReached({
-            resets_at_unix_ms: rewardGrantResult.resetsAt,
-          });
-          setRewardError(
-            `${t.paywall.rewardedCapReachedMessage} ${formatResetLabel(rewardGrantResult.resetsAt)} ${formatResetTime(
-              rewardGrantResult.resetsAt
-            )}.`
-          );
-          return;
-        }
-
-        setRewardError(t.paywall.rewardedGrantError);
-        return;
-      }
-
-      await trackRewardedAdRewardEarned();
-      await trackRewardedCreditGranted({
-        entry: rewardTrackingEntry,
-        remaining_daily_rewarded: rewardGrantResult.remainingDaily,
-      });
-      setRewardRemainingToday(rewardGrantResult.remainingDaily);
-
+  const finishUnlocked = useCallback(
+    async (message: string) => {
       if (continuationToken) {
-        await markPaywallContinuationRewarded(continuationToken);
+        await markPaywallContinuationUnlocked(continuationToken);
       }
-
-      if (navigation.canGoBack()) {
-        navigation.goBack();
-      } else {
-        navigation.reset({
-          index: 0,
-          routes: [{ name: "Home" }],
-        });
-      }
-    } catch (error) {
-      const errorCode = normalizeTrackingErrorCode(error);
-      if (!didLoad) {
-        await trackRewardedAdLoadFailed({ error_code: errorCode });
-      } else {
-        await trackRewardedAdShowFailed({ error_code: errorCode });
-      }
-      setRewardError(t.paywall.rewardedLoadError);
-    } finally {
-      setIsRewarding(false);
-      await refreshFreeCreditStatus();
-    }
-  }, [
-    continuationToken,
-    isDirectEntry,
-    isPresentingPremium,
-    isRewarding,
-    navigation,
-    rewardTrackingEntry,
-    refreshFreeCreditStatus,
-  ]);
-
-  useFocusEffect(
-    useCallback(() => {
-      trackPaywallViewed();
-
-      if (isDirectEntry) {
-        presentRevenueCatPaywall();
-        return;
-      }
-
-      trackPaywallRewardedOptionViewed();
-      refreshFreeCreditStatus();
-    }, [isDirectEntry, presentRevenueCatPaywall, refreshFreeCreditStatus])
+      Alert.alert(
+        t.paywall.successTitle,
+        message,
+        [{ text: t.paywall.successOkCta, onPress: close }],
+        { cancelable: false }
+      );
+    },
+    [close, continuationToken]
   );
 
-  return (
-    <View className="flex-1 bg-bg-base">
-      <View pointerEvents="none" className="absolute inset-0">
-        <View
-          style={{
-            position: "absolute",
-            top: -120,
-            left: -90,
-            width: 260,
-            height: 260,
-            borderRadius: 9999,
-            backgroundColor: "#F28C28",
-            opacity: 0.1,
-          }}
-        />
-        <View
-          style={{
-            position: "absolute",
-            top: 120,
-            right: -100,
-            width: 260,
-            height: 260,
-            borderRadius: 9999,
-            backgroundColor: "#FFD6A8",
-            opacity: 0.16,
-          }}
+  const onPurchaseStarted = useCallback(
+    ({ packageBeingPurchased }: { packageBeingPurchased: PurchasesPackage }) => {
+      packageBeingPurchasedRef.current = packageBeingPurchased;
+      trackPaywallCheckoutStarted({
+        source,
+        plan: getPlanIntervalFromPackage(packageBeingPurchased),
+        product_id: packageBeingPurchased.product.identifier,
+      });
+    },
+    [source]
+  );
+
+  const onPurchaseCompleted = useCallback(
+    async ({
+      customerInfo,
+      storeTransaction,
+    }: {
+      customerInfo: CustomerInfo;
+      storeTransaction: PurchasesStoreTransaction;
+    }) => {
+      if (didTrackPurchaseRef.current) return;
+      didTrackPurchaseRef.current = true;
+      didUnlockRef.current = true;
+
+      const purchasedPackage =
+        packageBeingPurchasedRef.current ??
+        findPackageForProduct(offering, storeTransaction.productIdentifier);
+
+      await trackPurchase({
+        value: purchasedPackage?.product.price ?? 0,
+        currency: purchasedPackage?.product.currencyCode ?? "",
+        plan: getPlanIntervalFromPackage(purchasedPackage),
+        product_id: storeTransaction.productIdentifier,
+        transaction_id: storeTransaction.transactionIdentifier,
+        is_trial: isPremiumTrial(customerInfo),
+        source,
+      });
+
+      await finishUnlocked(
+        isPremiumActive(customerInfo)
+          ? t.paywall.successMessage
+          : t.paywall.purchaseNotActiveMessage
+      );
+    },
+    [finishUnlocked, offering, source]
+  );
+
+  const onRestoreCompleted = useCallback(
+    async ({ customerInfo }: { customerInfo: CustomerInfo }) => {
+      if (didUnlockRef.current) return;
+
+      if (!isPremiumActive(customerInfo)) {
+        await trackPaywallClosed({ source, result: "restore_no_subscription" });
+        Alert.alert(t.paywall.errorTitle, t.paywall.restoreNoActiveSubMessage);
+        return;
+      }
+
+      didUnlockRef.current = true;
+      await trackPaywallClosed({ source, result: "restored" });
+      await finishUnlocked(t.paywall.restoreSuccessMessage);
+    },
+    [finishUnlocked, source]
+  );
+
+  const onDismiss = useCallback(async () => {
+    if (didUnlockRef.current || didCloseRef.current) {
+      close();
+      return;
+    }
+    close();
+    await trackPaywallClosed({ source, result: "dismissed" });
+
+    if (source !== "gate") return;
+
+    // The user hit the free limit and declined: tell them when the next free reading unlocks.
+    try {
+      const { uid } = await ensureAnonymousAuth();
+      const status = await getFreeCreditStatus(uid);
+      if (status.isPremium || status.totalFreeCreditsAvailable > 0) return;
+      Alert.alert(
+        t.paywall.nextFreeTitle,
+        t.paywall.nextFreeMessage.replace("{date}", formatDate(status.weeklyFreeResetsAt))
+      );
+    } catch {
+      // Informational only.
+    }
+  }, [close, source]);
+
+  if (loadState === "ready" && offering) {
+    return (
+      <View className="flex-1 bg-bg-base">
+        <RevenueCatUI.Paywall
+          style={{ flex: 1 }}
+          options={{ offering, displayCloseButton: true }}
+          onPurchaseStarted={onPurchaseStarted}
+          onPurchaseCompleted={onPurchaseCompleted}
+          onRestoreCompleted={onRestoreCompleted}
+          onDismiss={onDismiss}
         />
       </View>
+    );
+  }
 
-      <View className="flex-1 px-6 pt-14">
-        {!isDirectEntry ? (
-          <>
-            {isRewardEntry ? (
-              <Pressable
-                onPress={onBackFromRewardEntry}
-                className="self-start rounded-full border border-border-default bg-bg-surface px-4 py-2 active:opacity-90"
-              >
-                <Text className="text-text-secondary text-sm font-semibold">
-                  ‹ {t.paywall.backCta}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            <Text className="mt-5 text-text-primary text-4xl font-semibold">
-              {isRewardEntry ? t.paywall.rewardEntryTitle : t.paywall.title}
-            </Text>
-            <Text className="mt-3 text-text-secondary text-[15px] leading-6">
-              {isRewardEntry ? t.paywall.rewardEntrySubtitle : t.paywall.subtitle}
-            </Text>
-            {!isRewardEntry ? (
-              <View className="mt-4 rounded-2xl border border-brand-primary/35 bg-brand-primary/10 px-4 py-3">
-                <Text className="text-brand-copper text-sm font-semibold">
-                  {t.paywall.weeklyFreeBannerTitle}
-                </Text>
-                <Text className="mt-1 text-text-secondary text-sm leading-5">
-                  {t.paywall.weeklyFreeBannerSubtitle}
-                </Text>
-              </View>
-            ) : null}
-          </>
-        ) : null}
-
-        {isPresentingPremium ? (
-          <View
-            className={isDirectEntry ? "items-center justify-center py-16" : "items-center py-8"}
-          >
-            <ActivityIndicator />
-          </View>
-        ) : null}
-
-        {!isDirectEntry ? (
-          <>
-            <Pressable
-              onPress={onWatchRewardedAd}
-              disabled={isRewarding || isPresentingPremium}
-              className={[
-                "mt-7 items-center rounded-full border border-brand-primary bg-bg-surface px-5 py-3 active:opacity-90",
-                isRewarding || isPresentingPremium ? "opacity-70" : "",
-              ].join(" ")}
-            >
-              <Text className="text-brand-copper text-base font-semibold">
-                {isRewarding ? t.paywall.watchRewardLoadingCta : t.paywall.watchRewardCta}
-              </Text>
-            </Pressable>
-
-            {totalFreeCredits !== null ? (
-              <Text className="mt-2 text-text-secondary text-xs">
-                {t.paywall.totalFreeCreditsLabel}{" "}
-                {isPremiumUser ? t.settings.creditsUnlimited : totalFreeCredits}
-              </Text>
-            ) : null}
-
-            {rewardRemainingToday !== null ? (
-              <Text className="mt-2 text-text-secondary text-xs">
-                {t.paywall.dailyRewardedRemainingLabel} {rewardRemainingToday}
-              </Text>
-            ) : null}
-
-            {!isRewardEntry ? (
-              <Pressable
-                onPress={presentRevenueCatPaywall}
-                disabled={isPresentingPremium || isRewarding}
-                className={[
-                  "mt-4 items-center rounded-full bg-brand-primary px-5 py-3 active:opacity-90",
-                  isPresentingPremium || isRewarding ? "opacity-70" : "",
-                ].join(" ")}
-              >
-                <Text className="text-text-inverse text-base font-semibold">
-                  {t.paywall.explorePremiumCta}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {!isRewardEntry ? (
-              <Pressable
-                onPress={() => navigation.goBack()}
-                className="mt-4 items-center rounded-full border border-border-default bg-bg-surface px-5 py-3 active:opacity-90"
-                disabled={isPresentingPremium || isRewarding}
-              >
-                <Text className="text-text-secondary text-sm font-semibold">
-                  {t.paywall.keepUsingFreeCta}
-                </Text>
-              </Pressable>
-            ) : null}
-          </>
-        ) : null}
-
-        {rewardError ? (
-          <View className="mt-5 rounded-2xl border border-border-subtle bg-bg-surface px-4 py-4">
-            <Text className="text-text-secondary text-sm leading-6">{rewardError}</Text>
-          </View>
-        ) : null}
-
-        {premiumError ? (
-          <View className="mt-5 rounded-2xl border border-border-subtle bg-bg-surface px-4 py-4">
-            <Text className="text-text-secondary text-sm leading-6">{premiumError}</Text>
-            <Pressable onPress={presentRevenueCatPaywall} className="mt-3 self-start">
+  return (
+    <View className="flex-1 items-center justify-center bg-bg-base px-6">
+      {loadState === "loading" ? (
+        <ActivityIndicator />
+      ) : (
+        <View className="w-full rounded-2xl border border-border-subtle bg-bg-surface px-4 py-4">
+          <Text className="text-text-secondary text-sm leading-6">{t.paywall.loadError}</Text>
+          <View className="mt-3 flex-row items-center">
+            <Pressable onPress={load} className="active:opacity-90">
               <Text className="text-brand-copper text-sm font-semibold">{t.paywall.retryCta}</Text>
             </Pressable>
+            <Pressable onPress={close} className="ml-6 active:opacity-90">
+              <Text className="text-text-secondary text-sm font-semibold">
+                {t.paywall.closeCta}
+              </Text>
+            </Pressable>
           </View>
-        ) : null}
-
-        {!isDirectEntry && rewardResetsAt && rewardRemainingToday === 0 ? (
-          <Text className="mt-4 text-text-secondary text-xs">
-            {formatResetLabel(rewardResetsAt)} {formatResetTime(rewardResetsAt)}
-          </Text>
-        ) : null}
-      </View>
+        </View>
+      )}
     </View>
   );
 }

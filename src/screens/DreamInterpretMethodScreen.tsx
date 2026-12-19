@@ -28,14 +28,14 @@ import { canRunAiInterpretation, consumeGateUse } from "../services/paywallGate"
 import { refreshMorningReminderSchedule } from "../services/notifications";
 import {
   normalizeTrackingErrorCode,
-  trackRewardedAutoResumeFailed,
-  trackRewardedAutoResumeSucceeded,
+  trackPaywallAutoResumeFailed,
+  trackPaywallAutoResumeSucceeded,
   trackInterpretationFailed,
   trackInterpretationStarted,
   trackInterpretationSucceeded,
 } from "../services/tracking";
 import {
-  consumePaywallContinuationRewarded,
+  consumePaywallContinuationUnlocked,
   createPaywallContinuationToken,
 } from "../services/paywallContinuation";
 
@@ -157,13 +157,14 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
 
   const navigateToSummary = (
     record: DreamRecord,
-    options?: { promptReviewAfterSuccess?: boolean }
+    options?: { promptReviewAfterSuccess?: boolean; showPaywallAfterFirstReading?: boolean }
   ) => {
     if (!postCreateBackTarget) {
       navigation.navigate("DreamSummary", {
         dream: record,
         context,
         promptReviewAfterSuccess: options?.promptReviewAfterSuccess,
+        showPaywallAfterFirstReading: options?.showPaywallAfterFirstReading,
       });
       return;
     }
@@ -179,6 +180,7 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
             dream: record,
             context,
             promptReviewAfterSuccess: options?.promptReviewAfterSuccess,
+            showPaywallAfterFirstReading: options?.showPaywallAfterFirstReading,
           },
         },
       ],
@@ -194,7 +196,7 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
         const continuationToken = createPaywallContinuationToken();
         setPendingContinuationToken(continuationToken);
         navigation.navigate("Paywall", {
-          entry: "gate",
+          source: "gate",
           continuationToken,
         });
         return;
@@ -258,8 +260,11 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
         method: selectedMethod,
         source_screen: "dream_interpret_method",
       });
-      await consumeGateUse(gate);
-      navigateToSummary(record, { promptReviewAfterSuccess: true });
+      const consumption = await consumeGateUse(gate);
+      navigateToSummary(record, {
+        promptReviewAfterSuccess: true,
+        showPaywallAfterFirstReading: consumption.kind === "onboarding_free",
+      });
     } catch (error: unknown) {
       if (didStartInterpretation && selectedMethod) {
         await trackInterpretationFailed({
@@ -308,7 +313,7 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
       }
 
       (async () => {
-        const shouldAutoResume = await consumePaywallContinuationRewarded(
+        const shouldAutoResume = await consumePaywallContinuationUnlocked(
           pendingContinuationToken
         );
         setPendingContinuationToken(null);
@@ -319,11 +324,11 @@ export function DreamInterpretMethodScreen({ route, navigation }: Props) {
 
         try {
           await onInterpret({ throwOnError: true });
-          await trackRewardedAutoResumeSucceeded({
+          await trackPaywallAutoResumeSucceeded({
             source_screen: "dream_interpret_method",
           });
         } catch (error) {
-          await trackRewardedAutoResumeFailed({
+          await trackPaywallAutoResumeFailed({
             source_screen: "dream_interpret_method",
             error_code: normalizeTrackingErrorCode(error),
           });

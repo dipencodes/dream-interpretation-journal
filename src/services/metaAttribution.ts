@@ -1,6 +1,7 @@
 import { NativeModules, Platform } from "react-native";
 import {
   getTrackingStatus,
+  requestTrackingPermission,
   type TrackingStatus,
 } from "react-native-tracking-transparency";
 
@@ -122,15 +123,29 @@ export async function setMetaUserId(userId: string): Promise<void> {
   }
 }
 
-export async function ensureMetaTrackingConsentBeforePaywall(): Promise<void> {
-  if (Platform.OS !== "ios") return;
+/**
+ * iOS only: shows the App Tracking Transparency prompt if the user has not answered it yet,
+ * then applies the answer to the Meta SDK. Returns the resolved status and whether the prompt
+ * was shown now, or null on other platforms / failure. The system prompt is shown at most once per install.
+ */
+export async function requestTrackingPermissionAndSyncMeta(): Promise<{
+  status: TrackingStatus;
+  prompted: boolean;
+} | null> {
+  if (Platform.OS !== "ios") return null;
 
   try {
     await initializeMetaSdk();
-    const status = await getTrackingStatus();
+    let status = await getTrackingStatus();
+    const prompted = status === "not-determined";
+    if (prompted) {
+      status = await requestTrackingPermission();
+    }
     await applyAdvertiserTrackingFromStatus(status);
+    return { status, prompted };
   } catch {
-    // Never block paywall rendering because of tracking permission state checks.
+    // Never block app flow because of tracking permission handling.
+    return null;
   }
 }
 
@@ -149,7 +164,7 @@ export async function getMetaAnonymousId(): Promise<string | null> {
 }
 
 export async function logMetaFunnelEvent(
-  name: "paywall_viewed" | "paywall_checkout_started" | "rewarded_credit_granted",
+  name: "paywall_viewed" | "paywall_checkout_started",
   params?: MetaTrackingParams
 ): Promise<void> {
   try {
@@ -174,10 +189,6 @@ export async function logMetaFunnelEvent(
         ...sanitized,
       });
       return;
-    }
-
-    if (name === "rewarded_credit_granted") {
-      AppEventsLogger.logEvent("rewarded_credit_granted", sanitized);
     }
   } catch {
     // Meta attribution should never block analytics flow.

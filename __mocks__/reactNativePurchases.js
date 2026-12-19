@@ -15,6 +15,7 @@ const Purchases = {
   purchasePackage: jest.fn(async () => ({ customerInfo: mockCustomerInfo })),
   restorePurchases: jest.fn(async () => mockCustomerInfo),
   setAttributes: jest.fn(async () => {}),
+  collectDeviceIdentifiers: jest.fn(async () => {}),
 };
 
 module.exports = {

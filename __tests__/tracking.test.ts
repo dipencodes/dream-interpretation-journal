@@ -1,6 +1,6 @@
 const mockFirebaseSetUserId = jest.fn(async () => {});
-const mockFirebaseLogEvent = jest.fn(async () => {});
-const mockMetaLogEvent = jest.fn(async () => {});
+const mockFirebaseLogEvent = jest.fn(async (..._args: unknown[]) => {});
+const mockMetaLogEvent = jest.fn(async (..._args: unknown[]) => {});
 const mockMetaSetUserId = jest.fn(async () => {});
 
 jest.mock("@react-native-firebase/analytics", () =>
@@ -10,15 +10,17 @@ jest.mock("@react-native-firebase/analytics", () =>
   }))
 );
 
+// Wrap in functions: the factory runs before the mock consts above are initialized.
 jest.mock("../src/services/metaAttribution", () => ({
-  logMetaFunnelEvent: mockMetaLogEvent,
-  setMetaUserId: mockMetaSetUserId,
+  logMetaFunnelEvent: (...args: unknown[]) => mockMetaLogEvent(...args),
+  setMetaUserId: () => mockMetaSetUserId(),
 }));
 
 import {
   trackInterpretationStarted,
+  trackPaywallCheckoutStarted,
   trackPaywallViewed,
-  trackRewardedCreditGranted,
+  trackPurchase,
 } from "../src/services/tracking";
 
 describe("tracking provider routing", () => {
@@ -26,31 +28,49 @@ describe("tracking provider routing", () => {
     jest.clearAllMocks();
   });
 
-  it("sends rewarded_credit_granted to Firebase and Meta with params", async () => {
+  it("logs one GA4 purchase event with value and currency, to Firebase only", async () => {
     const params = {
-      entry: "reward" as const,
-      remaining_daily_rewarded: 1,
+      value: 29.99,
+      currency: "USD",
+      plan: "yearly" as const,
+      product_id: "dream_pro_yearly",
+      transaction_id: "GPA.1234",
+      is_trial: true,
+      source: "first_reading" as const,
     };
 
-    await trackRewardedCreditGranted(params);
+    await trackPurchase(params);
 
-    expect(mockFirebaseLogEvent).toHaveBeenCalledWith("rewarded_credit_granted", params);
-    expect(mockMetaLogEvent).toHaveBeenCalledWith("rewarded_credit_granted", params);
+    expect(mockFirebaseLogEvent).toHaveBeenCalledTimes(1);
+    expect(mockFirebaseLogEvent).toHaveBeenCalledWith("purchase", params);
+    // Purchases reach Meta through RevenueCat's server-side integration.
+    expect(mockMetaLogEvent).not.toHaveBeenCalled();
   });
 
-  it("keeps existing paywall meta mapping and does not forward unrelated events to Meta", async () => {
-    await trackPaywallViewed();
-    expect(mockMetaLogEvent).toHaveBeenCalledWith("paywall_viewed", undefined);
+  it("forwards paywall funnel events to Meta and keeps other events Firebase-only", async () => {
+    await trackPaywallViewed({ source: "gate" });
+    expect(mockMetaLogEvent).toHaveBeenCalledWith("paywall_viewed", { source: "gate" });
+
+    await trackPaywallCheckoutStarted({
+      source: "gate",
+      plan: "weekly",
+      product_id: "dream_pro_weekly",
+    });
+    expect(mockMetaLogEvent).toHaveBeenCalledWith("paywall_checkout_started", {
+      source: "gate",
+      plan: "weekly",
+      product_id: "dream_pro_weekly",
+    });
 
     await trackInterpretationStarted({
-      method: "jung",
+      method: "hindu",
       source_screen: "dream_summary",
     });
 
     expect(mockFirebaseLogEvent).toHaveBeenCalledWith("interpretation_started", {
-      method: "jung",
+      method: "hindu",
       source_screen: "dream_summary",
     });
-    expect(mockMetaLogEvent).toHaveBeenCalledTimes(1);
+    expect(mockMetaLogEvent).toHaveBeenCalledTimes(2);
   });
 });

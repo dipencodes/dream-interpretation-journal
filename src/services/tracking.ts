@@ -7,31 +7,24 @@ import {
 
 export type TrackingPlanInterval = "weekly" | "monthly" | "yearly" | "unknown";
 
+/** Where the paywall was opened from. Sent with every paywall event. */
+export type PaywallSource = "gate" | "direct" | "first_reading" | "locked_reflection";
+
 export type TrackingEventName =
-  | "subscription_purchase_success_weekly"
-  | "subscription_purchase_success_monthly"
-  | "subscription_purchase_success_yearly"
-  | "subscription_purchase_success_unknown"
+  | "purchase"
   | "onboarding_completed_first_dream_saved"
   | "app_opened_from_notification"
   | "paywall_viewed"
   | "paywall_checkout_started"
   | "paywall_closed"
-  | "paywall_rewarded_option_viewed"
-  | "rewarded_ad_load_succeeded"
-  | "rewarded_ad_load_failed"
-  | "rewarded_ad_show_succeeded"
-  | "rewarded_ad_show_failed"
-  | "rewarded_ad_reward_earned"
-  | "rewarded_credit_granted"
-  | "rewarded_ad_cap_reached"
-  | "rewarded_auto_resume_succeeded"
-  | "rewarded_auto_resume_failed"
+  | "paywall_auto_resume_succeeded"
+  | "paywall_auto_resume_failed"
   | "dream_saved"
   | "interpretation_started"
   | "interpretation_succeeded"
   | "interpretation_failed"
-  | "notification_opt_in_changed";
+  | "notification_opt_in_changed"
+  | "tracking_permission_resolved";
 
 export type TrackingParamValue = string | number | boolean | null | undefined;
 export type TrackingParams = Record<string, TrackingParamValue>;
@@ -54,17 +47,15 @@ const firebaseTrackingProvider: TrackingProvider = {
   },
 };
 
+// Purchases reach Meta server-side through RevenueCat's Meta integration, so only
+// top-of-funnel paywall events are sent from the client.
 const metaTrackingProvider: TrackingProvider = {
   async setUserId(userId: string): Promise<void> {
     await setMetaUserId(userId);
   },
 
   async logEvent(name: TrackingEventName, params?: TrackingParams): Promise<void> {
-    if (
-      name !== "paywall_viewed" &&
-      name !== "paywall_checkout_started" &&
-      name !== "rewarded_credit_granted"
-    ) {
+    if (name !== "paywall_viewed" && name !== "paywall_checkout_started") {
       return;
     }
 
@@ -134,17 +125,24 @@ export async function setTrackingUser(uid: string): Promise<void> {
   await safeSetUserId(uid);
 }
 
-export async function trackSubscriptionPurchaseSuccess(
-  plan: TrackingPlanInterval
-): Promise<void> {
-  const eventNameByPlan: Record<TrackingPlanInterval, TrackingEventName> = {
-    weekly: "subscription_purchase_success_weekly",
-    monthly: "subscription_purchase_success_monthly",
-    yearly: "subscription_purchase_success_yearly",
-    unknown: "subscription_purchase_success_unknown",
-  };
+export type PurchaseTrackingParams = {
+  /** Full price of the subscription product (the expected value, also for trials). */
+  value: number;
+  /** ISO 4217 currency code of `value`. */
+  currency: string;
+  plan: TrackingPlanInterval;
+  product_id: string;
+  transaction_id: string;
+  is_trial: boolean;
+  source: PaywallSource;
+};
 
-  await safeLogEvent(eventNameByPlan[plan]);
+/**
+ * The single conversion event for a new subscription (paid start or free-trial start).
+ * Uses GA4's recommended `purchase` event so it can be imported into Google Ads with value.
+ */
+export async function trackPurchase(params: PurchaseTrackingParams): Promise<void> {
+  await safeLogEvent("purchase", params);
 }
 
 export async function trackOnboardingCompletedFirstDreamSaved(): Promise<void> {
@@ -159,72 +157,36 @@ export async function trackAppOpenedFromNotification(params: {
   await safeLogEvent("app_opened_from_notification", params);
 }
 
-export async function trackPaywallViewed(): Promise<void> {
-  await safeLogEvent("paywall_viewed");
+export async function trackPaywallViewed(params: { source: PaywallSource }): Promise<void> {
+  await safeLogEvent("paywall_viewed", params);
 }
 
-export async function trackPaywallCheckoutStarted(): Promise<void> {
-  await safeLogEvent("paywall_checkout_started");
+export async function trackPaywallCheckoutStarted(params: {
+  source: PaywallSource;
+  plan: TrackingPlanInterval;
+  product_id: string;
+}): Promise<void> {
+  await safeLogEvent("paywall_checkout_started", params);
 }
 
 export async function trackPaywallClosed(params: {
-  result: "cancelled" | "not_presented" | "restored" | "unknown";
+  source: PaywallSource;
+  result: "dismissed" | "restored" | "restore_no_subscription";
 }): Promise<void> {
   await safeLogEvent("paywall_closed", params);
 }
 
-export async function trackPaywallRewardedOptionViewed(): Promise<void> {
-  await safeLogEvent("paywall_rewarded_option_viewed");
-}
-
-export async function trackRewardedAdLoadSucceeded(): Promise<void> {
-  await safeLogEvent("rewarded_ad_load_succeeded");
-}
-
-export async function trackRewardedAdLoadFailed(params: {
-  error_code: string;
-}): Promise<void> {
-  await safeLogEvent("rewarded_ad_load_failed", params);
-}
-
-export async function trackRewardedAdShowSucceeded(): Promise<void> {
-  await safeLogEvent("rewarded_ad_show_succeeded");
-}
-
-export async function trackRewardedAdShowFailed(params: {
-  error_code: string;
-}): Promise<void> {
-  await safeLogEvent("rewarded_ad_show_failed", params);
-}
-
-export async function trackRewardedAdRewardEarned(): Promise<void> {
-  await safeLogEvent("rewarded_ad_reward_earned");
-}
-
-export async function trackRewardedCreditGranted(params: {
-  entry: "gate" | "reward" | "unknown";
-  remaining_daily_rewarded: number;
-}): Promise<void> {
-  await safeLogEvent("rewarded_credit_granted", params);
-}
-
-export async function trackRewardedAdCapReached(params: {
-  resets_at_unix_ms: number;
-}): Promise<void> {
-  await safeLogEvent("rewarded_ad_cap_reached", params);
-}
-
-export async function trackRewardedAutoResumeSucceeded(params: {
+export async function trackPaywallAutoResumeSucceeded(params: {
   source_screen: "dream_mood" | "dream_interpret_method" | "dream_summary";
 }): Promise<void> {
-  await safeLogEvent("rewarded_auto_resume_succeeded", params);
+  await safeLogEvent("paywall_auto_resume_succeeded", params);
 }
 
-export async function trackRewardedAutoResumeFailed(params: {
+export async function trackPaywallAutoResumeFailed(params: {
   source_screen: "dream_mood" | "dream_interpret_method" | "dream_summary";
   error_code: string;
 }): Promise<void> {
-  await safeLogEvent("rewarded_auto_resume_failed", params);
+  await safeLogEvent("paywall_auto_resume_failed", params);
 }
 
 export async function trackDreamSaved(params: {
@@ -263,4 +225,10 @@ export async function trackNotificationOptInChanged(params: {
   minute: number;
 }): Promise<void> {
   await safeLogEvent("notification_opt_in_changed", params);
+}
+
+export async function trackTrackingPermissionResolved(params: {
+  status: string;
+}): Promise<void> {
+  await safeLogEvent("tracking_permission_resolved", params);
 }

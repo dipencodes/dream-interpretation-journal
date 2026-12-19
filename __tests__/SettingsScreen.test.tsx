@@ -81,7 +81,7 @@ describe("SettingsScreen credits UI", () => {
     mockEnsureAnonymousAuth.mockResolvedValue({ uid: "u1" });
   });
 
-  it("shows total free credits and opens reward paywall from add button for non-premium users", async () => {
+  it("shows free credits with no ad option and opens the paywall from Get Premium", async () => {
     mockGetSubscriptionStatus.mockResolvedValue({
       isPremiumActive: false,
       willRenew: null,
@@ -92,9 +92,8 @@ describe("SettingsScreen credits UI", () => {
     });
     mockGetFreeCreditStatus.mockResolvedValue({
       isPremium: false,
-      totalFreeCreditsAvailable: 4,
-      remainingDailyRewarded: 2,
-      rewardedResetsAt: 12345,
+      totalFreeCreditsAvailable: 1,
+      weeklyFreeResetsAt: Date.UTC(2026, 11, 24, 12, 0, 0),
     });
 
     const navigation = {
@@ -112,20 +111,50 @@ describe("SettingsScreen credits UI", () => {
     });
     await flushAsync();
 
-    expect(hasText(renderer!.root, "Free Credits")).toBe(true);
-    expect(hasText(renderer!.root, "4")).toBe(true);
-    expect(hasText(renderer!.root, "Ad credits left today: 2")).toBe(true);
-    expect(hasText(renderer!.root, "Add Free Credit")).toBe(true);
+    expect(hasText(renderer!.root, "Free Interpretations")).toBe(true);
+    expect(hasText(renderer!.root, "1")).toBe(true);
+    expect(hasText(renderer!.root, "Add Free Credit")).toBe(false);
+    expect(hasText(renderer!.root, "Ad credits")).toBe(false);
+    // A credit is still available, so no "next free" date yet.
+    expect(hasText(renderer!.root, "Next free interpretation")).toBe(false);
 
-    const addCreditButton = findPressableByText(renderer!.root, "Add Free Credit");
+    const premiumButton = findPressableByText(renderer!.root, "Get Premium");
     await act(async () => {
-      addCreditButton.props.onPress();
+      premiumButton.props.onPress();
     });
 
-    expect(navigation.navigate).toHaveBeenCalledWith("Paywall", { entry: "reward" });
+    expect(navigation.navigate).toHaveBeenCalledWith("Paywall", { source: "direct" });
   });
 
-  it("shows unlimited and hides add button for premium users", async () => {
+  it("shows when the next free interpretation unlocks once credits are used up", async () => {
+    mockGetSubscriptionStatus.mockResolvedValue({
+      isPremiumActive: false,
+      willRenew: null,
+      expirationDate: null,
+      unsubscribeDetectedAt: null,
+      managementURL: null,
+      store: null,
+    });
+    mockGetFreeCreditStatus.mockResolvedValue({
+      isPremium: false,
+      totalFreeCreditsAvailable: 0,
+      weeklyFreeResetsAt: Date.UTC(2026, 11, 24, 12, 0, 0),
+    });
+
+    const navigation = { navigate: jest.fn(), goBack: jest.fn(), canGoBack: jest.fn(), reset: jest.fn() };
+
+    let renderer: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(
+        <SettingsScreen navigation={navigation as any} route={{} as any} />
+      );
+    });
+    await flushAsync();
+
+    expect(hasText(renderer!.root, "Next free interpretation:")).toBe(true);
+  });
+
+  it("shows unlimited and the subscription card for premium users", async () => {
     mockGetSubscriptionStatus.mockResolvedValue({
       isPremiumActive: true,
       willRenew: true,
@@ -136,9 +165,8 @@ describe("SettingsScreen credits UI", () => {
     });
     mockGetFreeCreditStatus.mockResolvedValue({
       isPremium: true,
-      totalFreeCreditsAvailable: 7,
-      remainingDailyRewarded: 1,
-      rewardedResetsAt: 12345,
+      totalFreeCreditsAvailable: 2,
+      weeklyFreeResetsAt: 12345,
     });
 
     const navigation = {
@@ -157,6 +185,7 @@ describe("SettingsScreen credits UI", () => {
     await flushAsync();
 
     expect(hasText(renderer!.root, "Unlimited")).toBe(true);
-    expect(hasText(renderer!.root, "Add Free Credit")).toBe(false);
+    expect(hasText(renderer!.root, "Get Premium")).toBe(false);
+    expect(hasText(renderer!.root, "Next free interpretation")).toBe(false);
   });
 });

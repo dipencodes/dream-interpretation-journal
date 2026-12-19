@@ -1,9 +1,9 @@
 export const en = {
   onboarding: {
-    title: "Every Dream has a meaning! Find yours'",
+    title: "Every dream has a meaning. Find yours.",
     subtitle:
-      "Start with 2 free interpretations, then get 1 free interpretation every week.",
-    freeWeeklyBadge: "1 Free Interpretation Every Week",
+      "Write down your dream and get its meaning through Hindu, Buddhist, Christian, Islamic or scientific traditions.",
+    freeWeeklyBadge: "Get your dream's meaning in seconds",
     cta: "Start Interpreting your Dreams",
   },
 
@@ -52,6 +52,10 @@ export const en = {
     copyErrorMessage: "Could not copy text. Please try again.",
     interpretOthers: "Interpret in other methods",
     noInterpretation: "Find meaning of your dreams. Click on one of the methods.",
+    lockedTitle: "Your full reflection is ready",
+    lockedSubtitle:
+      "See what the symbols, people and feelings in this dream may be telling you. Premium also unlocks unlimited interpretations in every tradition.",
+    unlockCta: "Unlock full reflection",
   },
 
   home: {
@@ -139,13 +143,12 @@ export const en = {
     interpretationMenuSubtitle: "Set your default AI interpretation method.",
     notificationsTitle: "Notifications",
     notificationsMenuSubtitle: "Enable reminders and choose morning time.",
-    creditsTitle: "Free Credits",
-    creditsSubtitle: "Total free credits available.",
-    creditsDailyRemainingLabel: "Ad credits left today:",
+    creditsTitle: "Free Interpretations",
+    creditsSubtitle: "Free interpretations available right now.",
+    creditsNextFreeLabel: "Next free interpretation: {date}",
     creditsUnlimited: "Unlimited",
-    addFreeCreditCta: "Add Free Credit",
     premiumTitle: "Get Premium",
-    premiumSubtitle: "Unlock unlimited AI interpretations.",
+    premiumSubtitle: "Full reflections and unlimited AI interpretations.",
     subscriptionTitle: "Subscription",
     subscriptionSubscribed: "Subscribed",
     subscriptionRenewsOn: "Renews on {date}",
@@ -176,56 +179,24 @@ export const en = {
   },
 
   paywall: {
-    title: "Unlock unlimited AI interpretations",
-    subtitle:
-      "You have used this week's free interpretation. Subscribe for unlimited access, or come back next week for your next free one.",
-    rewardEntryTitle: "Earn free credits",
-    rewardEntrySubtitle:
-      "Watch an ad to add 1 free interpretation credit. You can earn up to 3 ad credits per day.",
-    weeklyFreeBannerTitle: "You still get 1 free interpretation every week",
-    weeklyFreeBannerSubtitle:
-      "New here? You get 2 free to start, then 1 free every week.",
-    weeklyFreeUsedTitle: "Weekly free interpretation used",
-    weeklyFreeUsedMessage:
-      "You used your free interpretation for this week. Your next free interpretation unlocks next week or unlock using our ad reward.",
     weeklyFreeConfirmTitle: "Use this week's free interpretation?",
     weeklyFreeConfirmMessage:
       "This will use your free interpretation credit for this week. Continue?",
     weeklyFreeConfirmYesCta: "Use it",
     weeklyFreeConfirmNoCta: "Not now",
-    planWeekly: "Weekly",
-    planMonthly: "Monthly",
-    planYearly: "Yearly",
-    subscribeCta: "Continue",
-    restoreCta: "Restore purchases",
-    explorePremiumCta: "Explore Premium",
-    totalFreeCreditsLabel: "Total free credits available:",
-    watchRewardCta: "Watch ad for 1 free interpretation",
-    watchRewardLoadingCta: "Loading reward ad...",
-    rewardedRemainingLabel: "Rewarded unlocks left today:",
-    dailyRewardedRemainingLabel: "Ad credits left today:",
-    rewardedCapReachedMessage: "You have reached today's rewarded unlock limit.",
-    rewardedResetsAtLabel: "Resets at",
-    rewardedResetsTodayAtLabel: "Resets today at",
-    rewardedResetsTomorrowAtLabel: "Resets tomorrow at",
-    rewardedNotEarnedMessage: "Reward not earned. Please finish the ad to unlock 1 interpretation.",
-    rewardedLoadError: "Could not load a rewarded ad right now. Please try again.",
-    rewardedGrantError: "Could not grant your rewarded interpretation. Please try again.",
-    keepUsingFreeCta: "Keep using free Version",
-    backCta: "Back",
+    nextFreeTitle: "Weekly free interpretation used",
+    nextFreeMessage:
+      "Your next free interpretation unlocks on {date}. Go Premium anytime for unlimited interpretations and full reflections.",
     retryCta: "Retry",
-    notNowCta: "Not now",
-    restoringLabel: "Restoring...",
+    closeCta: "Close",
     errorTitle: "Subscription",
     successTitle: "Subscription",
-    successMessage: "Thank You, Your Subscription is active.",
+    successMessage: "Thank you, your subscription is active.",
+    restoreSuccessMessage: "Your subscription has been restored.",
     successOkCta: "OK",
-    loadError: "Could not load subscription plans right now.",
-    offeringUnavailable: "Subscription plans are not available yet. Please try again shortly.",
-    purchaseError: "Could not complete purchase. Please try again.",
+    loadError: "Could not load subscription plans right now. Please check your connection and try again.",
     purchaseNotActiveMessage:
       "Purchase completed but premium was not activated yet. Please try restoring purchases.",
-    restoreError: "Could not restore purchases. Please try again.",
     restoreNoActiveSubMessage: "No active subscription was found to restore.",
   },
 

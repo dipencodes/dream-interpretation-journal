@@ -31,8 +31,8 @@ import {
 import { refreshMorningReminderSchedule } from "../services/notifications";
 import {
   normalizeTrackingErrorCode,
-  trackRewardedAutoResumeFailed,
-  trackRewardedAutoResumeSucceeded,
+  trackPaywallAutoResumeFailed,
+  trackPaywallAutoResumeSucceeded,
   trackInterpretationFailed,
   trackInterpretationStarted,
   trackInterpretationSucceeded,
@@ -40,7 +40,7 @@ import {
 import { MoodIcon } from "../components/MoodIcon";
 import { MOOD_OPTIONS, type MoodId } from "../constants/moods";
 import {
-  consumePaywallContinuationRewarded,
+  consumePaywallContinuationUnlocked,
   createPaywallContinuationToken,
 } from "../services/paywallContinuation";
 
@@ -130,13 +130,14 @@ export function DreamMoodScreen({ route, navigation }: Props) {
 
   const navigateToSummary = (
     record: DreamRecord,
-    options?: { promptReviewAfterSuccess?: boolean }
+    options?: { promptReviewAfterSuccess?: boolean; showPaywallAfterFirstReading?: boolean }
   ) => {
     if (!postCreateBackTarget) {
       navigation.navigate("DreamSummary", {
         dream: record,
         context,
         promptReviewAfterSuccess: options?.promptReviewAfterSuccess,
+        showPaywallAfterFirstReading: options?.showPaywallAfterFirstReading,
       });
       return;
     }
@@ -152,6 +153,7 @@ export function DreamMoodScreen({ route, navigation }: Props) {
             dream: record,
             context,
             promptReviewAfterSuccess: options?.promptReviewAfterSuccess,
+            showPaywallAfterFirstReading: options?.showPaywallAfterFirstReading,
           },
         },
       ],
@@ -194,8 +196,11 @@ export function DreamMoodScreen({ route, navigation }: Props) {
 
       await persistDream(record);
       await trackInterpretationSucceeded({ method, source_screen: "dream_mood" });
-      await consumeGateUse(gate);
-      navigateToSummary(record, { promptReviewAfterSuccess: true });
+      const consumption = await consumeGateUse(gate);
+      navigateToSummary(record, {
+        promptReviewAfterSuccess: true,
+        showPaywallAfterFirstReading: consumption.kind === "onboarding_free",
+      });
     } catch (error: unknown) {
       await trackInterpretationFailed({
         method,
@@ -228,7 +233,7 @@ export function DreamMoodScreen({ route, navigation }: Props) {
         const continuationToken = createPaywallContinuationToken();
         setPendingContinuationToken(continuationToken);
         navigation.navigate("Paywall", {
-          entry: "gate",
+          source: "gate",
           continuationToken,
         });
         return;
@@ -289,7 +294,7 @@ export function DreamMoodScreen({ route, navigation }: Props) {
       }
 
       (async () => {
-        const shouldAutoResume = await consumePaywallContinuationRewarded(
+        const shouldAutoResume = await consumePaywallContinuationUnlocked(
           pendingContinuationToken
         );
         setPendingContinuationToken(null);
@@ -300,9 +305,9 @@ export function DreamMoodScreen({ route, navigation }: Props) {
 
         try {
           await onSaveAndInterpret({ throwOnError: true });
-          await trackRewardedAutoResumeSucceeded({ source_screen: "dream_mood" });
+          await trackPaywallAutoResumeSucceeded({ source_screen: "dream_mood" });
         } catch (error) {
-          await trackRewardedAutoResumeFailed({
+          await trackPaywallAutoResumeFailed({
             source_screen: "dream_mood",
             error_code: normalizeTrackingErrorCode(error),
           });

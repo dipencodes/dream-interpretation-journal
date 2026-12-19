@@ -123,11 +123,7 @@ export function SettingsScreen({ navigation }: Props) {
   );
 
   const onOpenPaywall = () => {
-    navigation.navigate("Paywall", { entry: "direct" });
-  };
-
-  const onOpenRewardPaywall = () => {
-    navigation.navigate("Paywall", { entry: "reward" });
+    navigation.navigate("Paywall", { source: "direct" });
   };
 
   const openExternalUrl = useCallback(async (url: string) => {
@@ -178,7 +174,10 @@ export function SettingsScreen({ navigation }: Props) {
   const creditCountText = isPremiumForCreditUi
     ? t.settings.creditsUnlimited
     : String(freeCreditStatus?.totalFreeCreditsAvailable ?? 0);
-  const dailyRewardedRemaining = freeCreditStatus?.remainingDailyRewarded ?? 0;
+  const nextFreeDate =
+    !isPremiumForCreditUi && freeCreditStatus && freeCreditStatus.totalFreeCreditsAvailable === 0
+      ? formatSubscriptionDate(new Date(freeCreditStatus.weeklyFreeResetsAt).toISOString())
+      : null;
 
   return (
     <View className="flex-1 bg-bg-base">
@@ -195,71 +194,6 @@ export function SettingsScreen({ navigation }: Props) {
         </Text>
 
         <View className="mt-6">
-          <SettingsItem
-            title={t.settings.interpretationTitle}
-            subtitle={t.settings.interpretationMenuSubtitle}
-            onPress={() => navigation.navigate("InterpretationMethodSettings")}
-          />
-          <SettingsItem
-            title={t.settings.notificationsTitle}
-            subtitle={t.settings.notificationsMenuSubtitle}
-            onPress={() => navigation.navigate("NotificationSettings")}
-          />
-          <SettingsItem
-            title={t.settings.privacyPolicyTitle}
-            subtitle={t.settings.privacyPolicySubtitle}
-            onPress={() => openExternalUrl(PRIVACY_POLICY_URL)}
-          />
-          <SettingsItem
-            title={t.settings.termsTitle}
-            subtitle={t.settings.termsSubtitle}
-            onPress={() => openExternalUrl(TERMS_OF_USE_URL)}
-          />
-
-          <View
-            className="mt-3 rounded-2xl border border-border-subtle bg-bg-surface px-4 py-4"
-            style={{
-              shadowColor: "#000",
-              shadowOpacity: 0.05,
-              shadowRadius: 14,
-              shadowOffset: { width: 0, height: 8 },
-              elevation: 2,
-            }}
-          >
-            <Text className="text-text-primary text-base font-semibold">
-              {t.settings.creditsTitle}
-            </Text>
-            <Text className="text-text-secondary mt-1 text-sm leading-5">
-              {t.settings.creditsSubtitle}
-            </Text>
-
-            {isLoadingCredits ? (
-              <View className="mt-3 self-start">
-                <ActivityIndicator />
-              </View>
-            ) : (
-              <>
-                <Text className="text-brand-copper mt-3 text-2xl font-semibold">
-                  {creditCountText}
-                </Text>
-                <Text className="text-text-secondary mt-1 text-xs leading-5">
-                  {t.settings.creditsDailyRemainingLabel} {dailyRewardedRemaining}
-                </Text>
-              </>
-            )}
-
-            {!isPremiumForCreditUi ? (
-              <Pressable
-                onPress={onOpenRewardPaywall}
-                className="mt-3 self-start rounded-full border border-brand-primary bg-bg-surface px-4 py-2 active:opacity-90"
-              >
-                <Text className="text-brand-copper text-sm font-semibold">
-                  {t.settings.addFreeCreditCta}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-
           {!subscriptionStatus.isPremiumActive ? (
             <SettingsItem
               title={t.settings.premiumTitle}
@@ -304,12 +238,67 @@ export function SettingsScreen({ navigation }: Props) {
               </Pressable>
             </View>
           )}
-
           {isLoadingSubscription ? (
             <View className="mt-3 self-start">
               <ActivityIndicator />
             </View>
           ) : null}
+
+          <View
+            className="mt-3 rounded-2xl border border-border-subtle bg-bg-surface px-4 py-4"
+            style={{
+              shadowColor: "#000",
+              shadowOpacity: 0.05,
+              shadowRadius: 14,
+              shadowOffset: { width: 0, height: 8 },
+              elevation: 2,
+            }}
+          >
+            <Text className="text-text-primary text-base font-semibold">
+              {t.settings.creditsTitle}
+            </Text>
+            <Text className="text-text-secondary mt-1 text-sm leading-5">
+              {t.settings.creditsSubtitle}
+            </Text>
+
+            {isLoadingCredits ? (
+              <View className="mt-3 self-start">
+                <ActivityIndicator />
+              </View>
+            ) : (
+              <>
+                <Text className="text-brand-copper mt-3 text-2xl font-semibold">
+                  {creditCountText}
+                </Text>
+                {nextFreeDate ? (
+                  <Text className="text-text-secondary mt-1 text-xs leading-5">
+                    {t.settings.creditsNextFreeLabel.replace("{date}", nextFreeDate)}
+                  </Text>
+                ) : null}
+              </>
+            )}
+          </View>
+
+          <SettingsItem
+            title={t.settings.interpretationTitle}
+            subtitle={t.settings.interpretationMenuSubtitle}
+            onPress={() => navigation.navigate("InterpretationMethodSettings")}
+          />
+          <SettingsItem
+            title={t.settings.notificationsTitle}
+            subtitle={t.settings.notificationsMenuSubtitle}
+            onPress={() => navigation.navigate("NotificationSettings")}
+          />
+          <SettingsItem
+            title={t.settings.privacyPolicyTitle}
+            subtitle={t.settings.privacyPolicySubtitle}
+            onPress={() => openExternalUrl(PRIVACY_POLICY_URL)}
+          />
+          <SettingsItem
+            title={t.settings.termsTitle}
+            subtitle={t.settings.termsSubtitle}
+            onPress={() => openExternalUrl(TERMS_OF_USE_URL)}
+          />
         </View>
       </ScrollView>
 
